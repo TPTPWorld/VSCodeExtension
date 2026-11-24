@@ -1,19 +1,16 @@
 import * as vscode from 'vscode';
+import type { LanguageClient } from 'vscode-languageclient/node';
 
+import type { FormulaRangesParams, FormulaRangesResult, SourceRange } from '../../../protocol/formulaRanges';
 import { errorMessage } from '../errorMessage';
-import {
-  createJJParserDiagnosticLocation,
-  revealJJParserErrorLocation,
-  setJJParserErrorDiagnostic
-} from './diagnostics';
+import { revealJJParserErrorLocation, setJJParserErrorDiagnostic } from './diagnostics';
+import { formatDocument, type PrettyPrintEdit, type PrettyPrintError } from './documentFormatting';
 import { formatTptpLocally } from './local';
-import { formatTptpWithFallback } from './workflow';
 import { formatTptpRemotely } from './remote';
 import {
   isPrettyPrintVersionKnownFormatted,
   markPrettyPrintVersionFormatted
 } from './state';
-import type { PrettyPrintOutcome } from './types';
 
 const PRETTY_PRINT_COMMAND = 'tptp.prettyPrint';
 const PRETTY_PRINT_RUNNING_CONTEXT_KEY = 'tptp.prettyPrintRunning';
@@ -26,116 +23,106 @@ async function setPrettyPrintRunningContext(running: boolean): Promise<void> {
   );
 }
 
-function getTargetUri(uri?: vscode.Uri): vscode.Uri | undefined {
-  return uri ?? vscode.window.activeTextEditor?.document.uri;
-}
-
 interface DocumentSnapshot {
   version: number;
   text: string;
+  selections: SourceRange[];
 }
 
 type ApplyPrettyPrintResult = 'applied' | 'rejected' | 'stale' | 'unchanged';
 
-/** Applies formatted text only when the document still matches the input snapshot. */
+function captureSnapshot(
+  document: vscode.TextDocument,
+  selections: readonly vscode.Selection[] = []
+): DocumentSnapshot {
+  return {
+    version: document.version,
+    text: document.getText(),
+    selections: selections.filter(selection => !selection.isEmpty).map(selection => ({
+      start: document.offsetAt(selection.start),
+      end: document.offsetAt(selection.end),
+    })),
+  };
+}
+
 async function applyPrettyPrintResult(
   document: vscode.TextDocument,
   snapshot: DocumentSnapshot,
-  output: string
+  edits: PrettyPrintEdit[]
 ): Promise<ApplyPrettyPrintResult> {
-  if (document.version !== snapshot.version) {
+  if (document.isClosed || document.version !== snapshot.version) {
     return 'stale';
   }
-
-  if (snapshot.text === output) {
+  if (edits.length === 0) {
     return 'unchanged';
   }
 
-  const edit = new vscode.WorkspaceEdit();
-  const fullTextRange = new vscode.Range(
-    document.positionAt(0),
-    document.positionAt(snapshot.text.length)
-  );
-  edit.replace(document.uri, fullTextRange, output);
-
-  return await vscode.workspace.applyEdit(edit) ? 'applied' : 'rejected';
+  const workspaceEdit = new vscode.WorkspaceEdit();
+  const expectedText: string[] = [];
+  let copiedThrough = 0;
+  for (const edit of edits) {
+    const range = new vscode.Range(document.positionAt(edit.start), document.positionAt(edit.end));
+    workspaceEdit.replace(document.uri, range, edit.text);
+    expectedText.push(snapshot.text.slice(copiedThrough, edit.start), edit.text);
+    copiedThrough = edit.end;
+  }
+  expectedText.push(snapshot.text.slice(copiedThrough));
+  if (!await vscode.workspace.applyEdit(workspaceEdit)) {
+    return 'rejected';
+  }
+  return !document.isClosed && document.getText() === expectedText.join('') ? 'applied' : 'stale';
 }
 
-async function reportSourceError(
-  diagnostics: vscode.DiagnosticCollection,
-  document: vscode.TextDocument,
-  outcome: Extract<PrettyPrintOutcome, { kind: 'source-error' }>
-): Promise<void> {
-  const errorLocation = createJJParserDiagnosticLocation(
-    document,
-    outcome.message,
-    outcome.location
-  );
-  setJJParserErrorDiagnostic(diagnostics, document, errorLocation);
-  await revealJJParserErrorLocation(document, errorLocation);
-
-  const message = outcome.formatter === 'remote'
-    ? 'Failed to format TPTP file: ' +
-      `the SystemB4TPTP remote pretty-printer reported ${outcome.message}`
-    : `Failed to format TPTP file: ${outcome.message}`;
-  vscode.window.showErrorMessage(message);
+function updatedOffset(offset: number, edits: PrettyPrintEdit[]): number {
+  let shift = 0;
+  for (const edit of edits) {
+    if (edit.end > offset) {
+      break;
+    }
+    shift += edit.text.length - (edit.end - edit.start);
+  }
+  return offset + shift;
 }
 
-async function presentPrettyPrintOutcome(
+async function reportPrettyPrintError(
   diagnostics: vscode.DiagnosticCollection,
   document: vscode.TextDocument,
-  snapshot: DocumentSnapshot,
-  outcome: PrettyPrintOutcome
+  error: PrettyPrintError,
+  edits: PrettyPrintEdit[]
 ): Promise<void> {
-  if (document.version !== snapshot.version) {
-    vscode.window.showWarningMessage(
-      'TPTP file changed while formatting. Please run the pretty-printer again.'
-    );
-    return;
-  }
-
-  if (outcome.kind === 'source-error') {
-    await reportSourceError(diagnostics, document, outcome);
-    return;
-  }
-
-  if (outcome.kind === 'formatter-error') {
+  if (error.kind === 'formatter-error') {
     vscode.window.showErrorMessage(
-      `Failed to format TPTP file ${outcome.formatter === 'remote' ? 'remotely' : 'locally'}: ` +
-      outcome.message
+      `Failed to format TPTP file ${error.formatter === 'remote' ? 'remotely' : 'locally'}: ` +
+      error.message
     );
     return;
   }
-
-  const applyResult = await applyPrettyPrintResult(document, snapshot, outcome.output);
-  switch (applyResult) {
-    case 'applied':
-      markPrettyPrintVersionFormatted(document);
-      vscode.window.showInformationMessage('TPTP file formatted successfully.');
-      return;
-    case 'unchanged':
-      markPrettyPrintVersionFormatted(document);
-      vscode.window.showInformationMessage('TPTP file is already formatted.');
-      return;
-    case 'stale':
-      vscode.window.showWarningMessage(
-        'TPTP file changed while formatting. Please run the pretty-printer again.'
-      );
-      return;
-    case 'rejected':
-      vscode.window.showErrorMessage(
-        'Pretty-printer succeeded, but VS Code could not apply the formatted output.'
-      );
+  let message = error.message;
+  if (error.range) {
+    const start = document.positionAt(updatedOffset(error.range.start, edits));
+    const end = document.positionAt(updatedOffset(error.range.end, edits));
+    message = message.replace(/\bLine\s+\d+\s+Char\s+\d+/, `Line ${start.line + 1} Char ${start.character + 1}`);
+    setJJParserErrorDiagnostic(diagnostics, document, new vscode.Range(start, end), message);
+    await revealJJParserErrorLocation(document, start);
   }
+  const detail = error.formatter === 'remote'
+    ? `the SystemB4TPTP remote pretty-printer reported ${message}`
+    : message;
+  vscode.window.showErrorMessage(edits.length > 0
+    ? `Formatted the formulas before the error. ${detail}`
+    : `Failed to format TPTP file: ${detail}`);
 }
 
 async function executePrettyPrint(
   context: vscode.ExtensionContext,
   diagnostics: vscode.DiagnosticCollection,
-  uri: vscode.Uri
+  document: vscode.TextDocument,
+  snapshot: DocumentSnapshot,
+  client: LanguageClient,
+  clientReady: Promise<void>
 ): Promise<void> {
-  const document = await vscode.workspace.openTextDocument(uri);
-  if (isPrettyPrintVersionKnownFormatted(document)) {
+  const wholeFile = snapshot.selections.length === 0;
+  if (wholeFile && document.version === snapshot.version && isPrettyPrintVersionKnownFormatted(document)) {
     vscode.window.showInformationMessage(
       'The file has not changed since it was last successfully formatted.'
     );
@@ -143,12 +130,23 @@ async function executePrettyPrint(
   }
 
   diagnostics.delete(document.uri);
-  const snapshot: DocumentSnapshot = {
-    version: document.version,
-    text: document.getText(),
+  const requestRanges = async (params: FormulaRangesParams): Promise<FormulaRangesResult> => {
+    await clientReady;
+    return client.sendRequest<FormulaRangesResult>('tptp/formulaRanges', params);
   };
-
-  const outcome = await formatTptpWithFallback(snapshot.text, {
+  const getTextRanges = async (text: string) => {
+    const ranges = await requestRanges({ text });
+    if (!ranges) {
+      throw new Error('The language server did not return formula ranges.');
+    }
+    return ranges;
+  };
+  const outcome = await formatDocument(snapshot.text, snapshot.selections, {
+    getTextRanges,
+    getDocumentRanges: async () => (
+      await requestRanges({ uri: document.uri.toString(), version: snapshot.version })
+      ?? getTextRanges(snapshot.text)
+    ),
     formatLocally: sourceText => formatTptpLocally(context, sourceText),
     formatRemotely: formatTptpRemotely,
     onRemoteFallback: localFailureMessage => {
@@ -159,12 +157,43 @@ async function executePrettyPrint(
     },
   });
 
-  await presentPrettyPrintOutcome(diagnostics, document, snapshot, outcome);
+  const eol = document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+  const edits = outcome.edits
+    .map(edit => ({ ...edit, text: edit.text.replace(/\r?\n/g, eol) }))
+    .filter(edit => snapshot.text.slice(edit.start, edit.end) !== edit.text);
+  const applied = await applyPrettyPrintResult(document, snapshot, edits);
+  if (applied === 'stale') {
+    vscode.window.showWarningMessage(
+      'TPTP file changed or was closed while formatting. Please run the pretty-printer again.'
+    );
+    return;
+  }
+  if (applied === 'rejected') {
+    vscode.window.showErrorMessage('VS Code could not apply the formatted output.');
+    return;
+  }
+  if (outcome.error) {
+    await reportPrettyPrintError(diagnostics, document, outcome.error, edits);
+    return;
+  }
+  if (outcome.emptySelection) {
+    vscode.window.showInformationMessage('No TPTP formulas overlap the selection.');
+    return;
+  }
+  if (wholeFile) {
+    markPrettyPrintVersionFormatted(document);
+  }
+  const target = wholeFile ? 'TPTP file' : 'Selected TPTP formulas';
+  vscode.window.showInformationMessage(applied === 'applied'
+    ? `${target} formatted successfully.`
+    : wholeFile ? 'TPTP file is already formatted.' : 'Selected TPTP formulas are already formatted.');
 }
 
 function createPrettyPrintCommandHandler(
   context: vscode.ExtensionContext,
-  diagnostics: vscode.DiagnosticCollection
+  diagnostics: vscode.DiagnosticCollection,
+  client: LanguageClient,
+  clientReady: Promise<void>
 ): (uri?: vscode.Uri) => Promise<void> {
   let prettyPrintRunning = false;
 
@@ -174,7 +203,8 @@ function createPrettyPrintCommandHandler(
       return;
     }
 
-    const targetUri = getTargetUri(uri);
+    const editor = vscode.window.activeTextEditor;
+    const targetUri = uri ?? editor?.document.uri;
     if (!targetUri) {
       vscode.window.showErrorMessage('No TPTP file is currently open.');
       return;
@@ -182,23 +212,28 @@ function createPrettyPrintCommandHandler(
 
     prettyPrintRunning = true;
     try {
+      const targetEditor = editor?.document.uri.toString() === targetUri.toString() ? editor : undefined;
+      const document = targetEditor?.document ?? await vscode.workspace.openTextDocument(targetUri);
+      const snapshot = captureSnapshot(document, targetEditor?.selections);
       await setPrettyPrintRunningContext(true);
-      await executePrettyPrint(context, diagnostics, targetUri);
+      await executePrettyPrint(context, diagnostics, document, snapshot, client, clientReady);
     } catch (error: unknown) {
       vscode.window.showErrorMessage(`Failed to format TPTP file: ${errorMessage(error)}`);
     } finally {
-      await setPrettyPrintRunningContext(false);
       prettyPrintRunning = false;
+      await setPrettyPrintRunningContext(false);
     }
   };
 }
 
 /** Registers the pretty-print command and its diagnostic lifecycle. */
 export function registerPrettyPrintCommand(
-  context: vscode.ExtensionContext
+  context: vscode.ExtensionContext,
+  client: LanguageClient,
+  clientReady: Promise<void>
 ): vscode.Disposable {
   const diagnostics = vscode.languages.createDiagnosticCollection('tptpPrettyPrint');
-  const commandHandler = createPrettyPrintCommandHandler(context, diagnostics);
+  const commandHandler = createPrettyPrintCommandHandler(context, diagnostics, client, clientReady);
 
   return vscode.Disposable.from(
     diagnostics,

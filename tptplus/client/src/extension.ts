@@ -318,9 +318,6 @@ export function activate(context: ExtensionContext) {
 
   context.subscriptions.push(prepareProblem);
 
-  //@ FORMAT A PROBLEM BY RUNNING JJPARSER LOCALLY, USING REMOTE SYSTEMB4TPTP AS FALLBACK
-  context.subscriptions.push(registerPrettyPrintCommand(context));
-
   //@ CHECK TYPES WITH LEO-III-STC THROUGH SYSTEMONTPTP
   context.subscriptions.push(registerTypeCheckCommand());
 
@@ -2393,7 +2390,10 @@ export function activate(context: ExtensionContext) {
   // Client options
   const clientOptions: LanguageClientOptions = {
     // Register the server for TPTP documents
-    documentSelector: [{ scheme: 'file', language: 'tptp' }],
+    documentSelector: [
+      { scheme: 'file', language: 'tptp' },
+      { scheme: 'untitled', language: 'tptp' }
+    ],
     synchronize: {
       // Synchronize configuration changes
       configurationSection: 'tptpLanguageServer',
@@ -2412,6 +2412,7 @@ export function activate(context: ExtensionContext) {
 
   // Start the client (and server)
   const clientReady = client.start();
+  context.subscriptions.push(registerPrettyPrintCommand(context, client, clientReady));
   context.subscriptions.push(registerAntlrParserCommand(client, clientReady));
 }
 
