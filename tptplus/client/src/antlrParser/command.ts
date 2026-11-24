@@ -6,7 +6,7 @@ import { revealFirstAntlrError, toVsCodeDiagnostic } from './diagnostics';
 import type { ParseWithAntlrResult } from './types';
 
 // Set to false to use the original metagrammar-converted grammar; rebuild afterward.
-const USE_OPTIMIZED_ANTLR_GRAMMAR = false;
+const USE_OPTIMIZED_ANTLR_GRAMMAR = true;
 
 const ANTLR_PARSE_COMMAND = 'tptp.parseWithAntlr';
 const ANTLR_PARSE_REQUEST = 'tptp/parseWithAntlr';
