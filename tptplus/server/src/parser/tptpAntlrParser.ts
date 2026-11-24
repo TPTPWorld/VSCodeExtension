@@ -17,18 +17,25 @@ export interface TptpAntlrParseResult {
 }
 
 interface AntlrRuntime {
-  InputStream: new (input: string) => unknown;
+  InputStream: new (input: string, decodeToUnicodeCodePoints?: boolean) => unknown;
   CommonTokenStream: new (lexer: unknown) => unknown;
 }
 
-interface TptpAntlrRuntime {
-  antlr4: AntlrRuntime;
-  TPTPLexer: new (input: unknown) => AntlrRecognizer;
-  TPTPParser: new (tokens: unknown) => AntlrRecognizer & {
-    buildParseTrees: boolean;
-    tptp_file: () => unknown;
+interface AntlrLexer extends AntlrRecognizer {
+  nextToken(): {
+    type: number;
+    channel: number;
+    start: number;
+    stop: number;
+    text: string;
   };
 }
+
+type TptpLexer = new (input: unknown) => AntlrLexer;
+type TptpParser = new (tokens: unknown) => AntlrRecognizer & {
+  buildParseTrees: boolean;
+  tptp_file: () => unknown;
+};
 
 interface AntlrRecognizer {
   removeErrorListeners: () => void;
@@ -61,7 +68,17 @@ type NativeImport = <T = unknown>(specifier: string) => Promise<T>;
 
 const nativeImport = new Function('specifier', 'return import(specifier)') as NativeImport;
 
-const runtimePromises = new Map<boolean, Promise<TptpAntlrRuntime>>();
+let antlrRuntime: Promise<{ default: AntlrRuntime }> | undefined;
+const lexerPromises = new Map<boolean, Promise<{ default: TptpLexer }>>();
+const parserPromises = new Map<boolean, Promise<{ default: TptpParser }>>();
+
+export async function createTptpLexer(text: string, useOptimizedGrammar = true): Promise<AntlrLexer> {
+  const [{ default: antlr4 }, { default: Lexer }] = await Promise.all([
+    loadAntlrRuntime(),
+    loadGrammarModule(lexerPromises, 'TPTPLexer.js', useOptimizedGrammar),
+  ]);
+  return new Lexer(new antlr4.InputStream(text, false));
+}
 
 export async function parseTptpDocument(
   text: string,
@@ -71,17 +88,19 @@ export async function parseTptpDocument(
   const lines = text.split(/\r?\n/);
 
   try {
-    const runtime = await loadTptpAntlrRuntime(useOptimizedGrammar);
+    const [lexer, { default: antlr4 }, { default: Parser }] = await Promise.all([
+      createTptpLexer(text, useOptimizedGrammar),
+      loadAntlrRuntime(),
+      loadGrammarModule(parserPromises, 'TPTPParser.js', useOptimizedGrammar),
+    ]);
     const syntaxErrors: AntlrSyntaxError[] = [];
     const errorListener = createErrorListener(syntaxErrors);
 
-    const chars = new runtime.antlr4.InputStream(text);
-    const lexer = new runtime.TPTPLexer(chars);
     lexer.removeErrorListeners();
     lexer.addErrorListener(errorListener);
 
-    const tokens = new runtime.antlr4.CommonTokenStream(lexer);
-    const parser = new runtime.TPTPParser(tokens);
+    const tokens = new antlr4.CommonTokenStream(lexer);
+    const parser = new Parser(tokens);
     parser.buildParseTrees = false;
     parser.removeErrorListeners();
     parser.addErrorListener(errorListener);
@@ -109,32 +128,25 @@ export async function parseTptpDocument(
   }
 }
 
-async function loadTptpAntlrRuntime(useOptimizedGrammar: boolean): Promise<TptpAntlrRuntime> {
-  let runtimePromise = runtimePromises.get(useOptimizedGrammar);
-  if (!runtimePromise) {
-    runtimePromise = loadTptpAntlrRuntimeUncached(useOptimizedGrammar);
-    runtimePromises.set(useOptimizedGrammar, runtimePromise);
-  }
-  return runtimePromise;
+function loadAntlrRuntime(): Promise<{ default: AntlrRuntime }> {
+  return antlrRuntime ??= nativeImport('antlr4');
 }
 
-async function loadTptpAntlrRuntimeUncached(useOptimizedGrammar: boolean): Promise<TptpAntlrRuntime> {
-  const vendorDir = path.resolve(
-    __dirname, '..', '..', 'parser', 'vendor', 'tptp-antlr',
-    useOptimizedGrammar ? 'optimized' : 'original'
-  );
-  const lexerUrl = pathToFileURL(path.join(vendorDir, 'TPTPLexer.js')).href;
-  const parserUrl = pathToFileURL(path.join(vendorDir, 'TPTPParser.js')).href;
-
-  const antlrModule = await nativeImport<{ default: AntlrRuntime }>('antlr4');
-  const lexerModule = await nativeImport<{ default: TptpAntlrRuntime['TPTPLexer'] }>(lexerUrl);
-  const parserModule = await nativeImport<{ default: TptpAntlrRuntime['TPTPParser'] }>(parserUrl);
-
-  return {
-    antlr4: antlrModule.default,
-    TPTPLexer: lexerModule.default,
-    TPTPParser: parserModule.default,
-  };
+function loadGrammarModule<T>(
+  cache: Map<boolean, Promise<T>>,
+  file: string,
+  useOptimizedGrammar: boolean
+): Promise<T> {
+  let grammarModule = cache.get(useOptimizedGrammar);
+  if (!grammarModule) {
+    const modulePath = path.resolve(
+      __dirname, '..', '..', 'parser', 'vendor', 'tptp-antlr',
+      useOptimizedGrammar ? 'optimized' : 'original', file
+    );
+    grammarModule = nativeImport<T>(pathToFileURL(modulePath).href);
+    cache.set(useOptimizedGrammar, grammarModule);
+  }
+  return grammarModule;
 }
 
 function createErrorListener(syntaxErrors: AntlrSyntaxError[]): AntlrErrorListener {
@@ -144,8 +156,7 @@ function createErrorListener(syntaxErrors: AntlrSyntaxError[]): AntlrErrorListen
       offendingSymbol,
       line,
       column,
-      msg,
-      _error
+      msg
     ) => {
       syntaxErrors.push({
         line,

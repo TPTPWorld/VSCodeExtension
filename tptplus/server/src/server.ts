@@ -19,6 +19,8 @@ import {
   TextDocument
 } from 'vscode-languageserver-textdocument';
 
+import type { FormulaRangesParams, FormulaRangesResult } from '../../protocol/formulaRanges';
+import { findTptpStatementRanges, FormulaRangeIndex } from './parser/formulaRanges';
 import type { TptpAntlrParseResult } from './parser/tptpAntlrParser';
 import { parseTptpDocumentInWorker } from './parser/tptpAntlrWorkerRunner';
 
@@ -433,11 +435,25 @@ class TPTPValidator {
 }
 
 const validator = new TPTPValidator();
+const formulaRanges = new FormulaRangeIndex();
 
 // Document change handler
 documents.onDidChangeContent(change => {
+  formulaRanges.update(change.document);
   validateTextDocument(change.document);
 });
+documents.onDidClose(event => formulaRanges.delete(event.document.uri));
+
+connection.onRequest(
+  'tptp/formulaRanges',
+  async (params: FormulaRangesParams): Promise<FormulaRangesResult> => {
+    if ('text' in params) {
+      return findTptpStatementRanges(params.text);
+    }
+    const document = documents.get(params.uri);
+    return document?.version === params.version ? formulaRanges.get(document) : null;
+  }
+);
 
 async function validateTextDocument(textDocument: TextDocument): Promise<void> {
   const diagnostics = validator.validateDocument(textDocument);
