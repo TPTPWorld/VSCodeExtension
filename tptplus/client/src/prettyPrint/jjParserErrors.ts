@@ -1,3 +1,4 @@
+import type { SourceRange } from '../../../protocol/formulaRanges';
 import type { PrettyPrintSourceErrorLocation } from './types';
 
 const DUPLICATE_FORMULA_NAME_ERROR_PREFIX =
@@ -40,4 +41,40 @@ export function parseJJParserError(message: string): ParsedJJParserError {
       reportedText: match[3],
     },
   };
+}
+
+/** JJParser reports a UTF-8 read position, typically at or just past the offending token. */
+export function getJJParserErrorRange(
+  source: string,
+  location: PrettyPrintSourceErrorLocation
+): SourceRange {
+  let lineStart = 0;
+  for (let line = 0; line < location.line; line++) {
+    const newline = source.indexOf('\n', lineStart);
+    if (newline === -1) {
+      break;
+    }
+    lineStart = newline + 1;
+  }
+  const newline = source.indexOf('\n', lineStart);
+  const line = source.slice(lineStart, newline === -1 ? source.length : newline).replace(/\r$/, '');
+  let column = 0;
+  let bytes = 0;
+  for (const character of line) {
+    bytes += Buffer.byteLength(character);
+    if (bytes > location.character) {
+      break;
+    }
+    column += character.length;
+  }
+
+  const token = location.reportedText;
+  if (token) {
+    const tokenStart = line.lastIndexOf(token, column);
+    if (tokenStart >= 0 && column - tokenStart <= token.length + 1) {
+      return { start: lineStart + tokenStart, end: lineStart + tokenStart + token.length };
+    }
+  }
+  const offset = lineStart + column;
+  return { start: offset, end: offset };
 }

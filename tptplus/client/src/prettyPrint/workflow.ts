@@ -41,6 +41,23 @@ function sourceErrorOutcome(
   };
 }
 
+export async function formatTptpWithFormatter(
+  sourceText: string,
+  formatter: PrettyPrintFormatter,
+  dependencies: PrettyPrintWorkflowDependencies
+): Promise<PrettyPrintOutcome> {
+  const format = formatter === 'local' ? dependencies.formatLocally : dependencies.formatRemotely;
+  const result = await callFormatter(format, sourceText);
+  switch (result.kind) {
+    case 'success':
+      return { kind: 'formatted', formatter, output: result.output };
+    case 'source-error':
+      return sourceErrorOutcome(formatter, result.message, parseJJParserError(result.message));
+    case 'failure':
+      return { kind: 'formatter-error', formatter, message: result.message };
+  }
+}
+
 /**
  * Formats source locally when possible, falling back to SystemB4TPTP only when
  * the local formatter cannot produce a result or an actionable source error.
@@ -67,27 +84,5 @@ export async function formatTptpWithFallback(
   }
 
   await dependencies.onRemoteFallback?.(localResult.message);
-  const remoteResult = await callFormatter(dependencies.formatRemotely, sourceText);
-
-  if (remoteResult.kind === 'success') {
-    return {
-      kind: 'formatted',
-      formatter: 'remote',
-      output: remoteResult.output,
-    };
-  }
-
-  if (remoteResult.kind === 'source-error') {
-    return sourceErrorOutcome(
-      'remote',
-      remoteResult.message,
-      parseJJParserError(remoteResult.message)
-    );
-  }
-
-  return {
-    kind: 'formatter-error',
-    formatter: 'remote',
-    message: remoteResult.message,
-  };
+  return formatTptpWithFormatter(sourceText, 'remote', dependencies);
 }
