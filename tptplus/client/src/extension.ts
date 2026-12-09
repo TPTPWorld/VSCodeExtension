@@ -2371,7 +2371,7 @@ export function activate(context: ExtensionContext) {
 
   // Server is implemented in TypeScript and runs in a separate process
   const serverModule = context.asAbsolutePath(
-    path.join('server', 'out', 'server.js')
+    path.join('server', 'out', 'src', 'server.js')
   );
   
   // Debug options for the server

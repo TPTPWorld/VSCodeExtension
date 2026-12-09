@@ -6,7 +6,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { formatDocument } = require('../out/prettyPrint/documentFormatting');
-const { findTptpStatementRanges } = require('../../server/out/parser/formulaRanges');
+const { findTptpStatementRanges } = require('../../server/out/src/parser/formulaRanges');
 
 const first = 'fof(a,axiom,(p)).';
 const second = 'fof(b,axiom,(q)).';

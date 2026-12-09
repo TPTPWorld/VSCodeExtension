@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { TextDocument } = require('vscode-languageserver-textdocument');
 
-const { findTptpStatementRanges, FormulaRangeIndex } = require('../out/parser/formulaRanges');
+const { findTptpStatementRanges, FormulaRangeIndex } = require('../out/src/parser/formulaRanges');
 
 test('indexes exact statement offsets through trivia, quoted periods, and decimals', async () => {
   const include = "include('Axioms/foo.p').";

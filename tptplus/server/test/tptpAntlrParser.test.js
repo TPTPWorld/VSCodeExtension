@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { parseTptpDocument } = require('../out/parser/tptpAntlrParser');
+const { parseTptpDocument } = require('../out/src/parser/tptpAntlrParser');
 
 test('loads and caches the requested parser independently for each grammar', async () => {
   const { default: OriginalParser } = await import('../parser/vendor/tptp-antlr/original/TPTPParser.js');

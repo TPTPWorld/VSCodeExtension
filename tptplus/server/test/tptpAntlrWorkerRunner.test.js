@@ -11,7 +11,7 @@ const {
   LSPErrorCodes,
 } = require('vscode-languageserver/node');
 
-const { parseTptpDocumentInWorker } = require('../out/parser/tptpAntlrWorkerRunner');
+const { parseTptpDocumentInWorker } = require('../out/src/parser/tptpAntlrWorkerRunner');
 
 test('parses valid text in a worker', async () => {
   const result = await parseTptpDocumentInWorker('fof(valid,axiom,p).', CancellationToken.None);
@@ -92,7 +92,7 @@ test('keeps the server event loop responsive and terminates a cancelled parse', 
       this.once('online', markStarted);
     }
   }
-  const filename = require.resolve('../out/parser/tptpAntlrWorkerRunner');
+  const filename = require.resolve('../out/src/parser/tptpAntlrWorkerRunner');
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
     exports: module.exports,

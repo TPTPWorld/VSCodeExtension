@@ -143,7 +143,7 @@ function loadGrammarModule<T>(
       ? ['optimized', 'TPTP_optimized']
       : ['original', 'TPTP'];
     const modulePath = path.resolve(
-      __dirname, '..', '..', 'parser', 'vendor', 'tptp-antlr',
+      __dirname, '..', '..', '..', 'parser', 'vendor', 'tptp-antlr',
       directory, `${grammarName}${kind}.js`
     );
     grammarModule = nativeImport<T>(pathToFileURL(modulePath).href);

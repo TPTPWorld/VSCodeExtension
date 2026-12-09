@@ -4,7 +4,7 @@ const { createRequire } = require('node:module');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const { findTptpStatementRanges } = require('../../server/out/parser/formulaRanges');
+const { findTptpStatementRanges } = require('../../server/out/src/parser/formulaRanges');
 
 function deferred() {
   let resolve;
