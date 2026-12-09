@@ -4,10 +4,16 @@ import type { SourceRange, TptpStatementRange } from '../../../protocol/formulaR
 import { createTptpLexer } from './tptpAntlrParser';
 
 const FORMULA_HEADS = new Set(['tpi', 'thf', 'tff', 'tcf', 'fof', 'cnf', 'input_formula', 'input_clause']);
-const INDEX_DELAY_MS = 120;
 
 interface Token extends SourceRange {
   text: string;
+}
+
+export interface IndexedStatement extends TptpStatementRange {
+  head: string;
+  open?: SourceRange;
+  close?: SourceRange;
+  commas: SourceRange[];
 }
 
 function statementKind(token: Token): TptpStatementRange['kind'] | undefined {
@@ -20,7 +26,7 @@ function statementKind(token: Token): TptpStatementRange['kind'] | undefined {
 }
 
 /** Indexes source boundaries even when the body of a formula cannot be parsed. */
-export async function findTptpStatementRanges(source: string): Promise<TptpStatementRange[]> {
+export async function indexTptpStatements(source: string): Promise<IndexedStatement[]> {
   const lexer = await createTptpLexer(source);
   lexer.removeErrorListeners();
 
@@ -45,7 +51,7 @@ export async function findTptpStatementRanges(source: string): Promise<TptpState
     tokens.push({ start: token.start, end: token.stop + 1, text });
   }
 
-  const ranges: TptpStatementRange[] = [];
+  const ranges: IndexedStatement[] = [];
   let index = 0;
   while (index < tokens.length) {
     const head = tokens[index++];
@@ -53,69 +59,116 @@ export async function findTptpStatementRanges(source: string): Promise<TptpState
     if (!kind) {
       continue;
     }
+    const argumentStart = index;
+    const open = tokens[index]?.text === '(' ? tokens[index] : undefined;
     const closingParen = closingParens.get(index);
-    if (closingParen !== undefined && tokens[closingParen + 1]?.text === '.') {
-      ranges.push({ start: head.start, end: tokens[closingParen + 1].end, kind, complete: true });
+    const complete = closingParen !== undefined && tokens[closingParen + 1]?.text === '.';
+    if (complete) {
       index = closingParen + 2;
-      continue;
+    } else {
+      // With an open wrapper, a word such as `fof` can be the formula name or a
+      // predicate. Recover at a likely new statement on a subsequent line.
+      index = closingParen === undefined ? index : closingParen + 1;
+      while (index < tokens.length) {
+        const next = tokens[index];
+        if (statementKind(next)) {
+          if (closingParen !== undefined || !open) break;
+          if (tokens[index + 1]?.text === '(') {
+            const nextClose = closingParens.get(index + 1);
+            if ((nextClose !== undefined && tokens[nextClose + 1]?.text === '.') ||
+              /[\r\n]/.test(source.slice(tokens[index - 1].end, next.start))) break;
+          }
+        }
+        index++;
+      }
     }
-
-    // If the wrapper is balanced, skip its body while looking for the next statement.
-    // With an unclosed wrapper, recover at the next recognizable statement head.
-    index = closingParen === undefined ? index : closingParen + 1;
-    while (index < tokens.length && !statementKind(tokens[index])) {
-      index++;
-    }
-    ranges.push({ start: head.start, end: tokens[index - 1].end, kind, complete: false });
+    ranges.push({
+      start: head.start,
+      end: tokens[index - 1].end,
+      kind,
+      complete,
+      head: head.text,
+      open,
+      close: closingParen === undefined ? undefined : tokens[closingParen],
+      commas: open ? outerCommas(tokens, argumentStart + 1, closingParen ?? index) : [],
+    });
   }
   return ranges;
 }
 
+function outerCommas(tokens: Token[], start: number, end: number): SourceRange[] {
+  const commas: SourceRange[] = [];
+  let parentheses = 0;
+  let brackets = 0;
+  let braces = 0;
+  for (let index = start; index < end; index++) {
+    const token = tokens[index];
+    switch (token.text) {
+      case '(': parentheses++; break;
+      case ')': parentheses = Math.max(0, parentheses - 1); break;
+      case '[': brackets++; break;
+      case ']': brackets = Math.max(0, brackets - 1); break;
+      case '{': braces++; break;
+      case '}': braces = Math.max(0, braces - 1); break;
+      case ',':
+        if (parentheses === 0 && brackets === 0 && braces === 0) {
+          commas.push(token);
+        }
+    }
+  }
+  return commas;
+}
+
+export async function findTptpStatementRanges(source: string): Promise<TptpStatementRange[]> {
+  return statementRanges(await indexTptpStatements(source));
+}
+
+function statementRanges(statements: IndexedStatement[]): TptpStatementRange[] {
+  return statements.map(({ start, end, kind, complete }) => ({ start, end, kind, complete }));
+}
+
 interface IndexEntry {
   version: number;
-  timer?: NodeJS.Timeout;
+  indexed?: Promise<IndexedStatement[]>;
   ranges?: Promise<TptpStatementRange[]>;
 }
 
-/** Holds the latest scheduled or computed index for each open document. */
+/** Caches ranges for formatting requests for the current document version. */
 export class FormulaRangeIndex {
   private readonly entries = new Map<string, IndexEntry>();
 
   update(document: TextDocument): void {
-    this.schedule(document);
+    this.entries.set(document.uri, { version: document.version });
   }
 
-  private schedule(document: TextDocument): IndexEntry {
-    this.delete(document.uri);
-    const entry: IndexEntry = { version: document.version };
-    this.entries.set(document.uri, entry);
-    entry.timer = setTimeout(() => {
-      void this.get(document).catch(() => {
-        // A foreground request can retry the index and surface any failure.
-      });
-    }, INDEX_DELAY_MS);
+  private entry(document: TextDocument): IndexEntry {
+    let entry = this.entries.get(document.uri);
+    if (entry?.version !== document.version) {
+      entry = { version: document.version };
+      this.entries.set(document.uri, entry);
+    }
     return entry;
   }
 
+  getStatements(document: TextDocument): Promise<IndexedStatement[]> {
+    const entry = this.entry(document);
+    entry.indexed ??= indexTptpStatements(document.getText()).catch((error: unknown) => {
+      entry.indexed = undefined;
+      throw error;
+    });
+    return entry.indexed;
+  }
+
   get(document: TextDocument): Promise<TptpStatementRange[]> {
-    let entry = this.entries.get(document.uri);
-    if (entry?.version !== document.version) {
-      entry = this.schedule(document);
-    }
-    clearTimeout(entry.timer);
-    entry.timer = undefined;
-    if (!entry.ranges) {
-      const current = entry;
-      entry.ranges = findTptpStatementRanges(document.getText()).catch((error: unknown) => {
-        current.ranges = undefined;
-        throw error;
-      });
-    }
+    const entry = this.entry(document);
+    entry.ranges ??= this.getStatements(document).then(statementRanges).catch((error: unknown) => {
+      entry.ranges = undefined;
+      throw error;
+    });
     return entry.ranges;
   }
 
   delete(uri: string): void {
-    clearTimeout(this.entries.get(uri)?.timer);
     this.entries.delete(uri);
   }
 }

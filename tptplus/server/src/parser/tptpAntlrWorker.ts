@@ -1,6 +1,7 @@
 import { parentPort, workerData } from 'worker_threads';
 
 import { parseTptpDocument } from './tptpAntlrParser';
+import { analyzeLiveTptp } from './liveAnalysis';
 import type { TptpAntlrWorkerData } from './tptpAntlrWorkerRunner';
 
 if (!parentPort) {
@@ -8,5 +9,8 @@ if (!parentPort) {
 }
 
 const port = parentPort;
-const { text, useOptimizedGrammar } = workerData as TptpAntlrWorkerData;
-void parseTptpDocument(text, useOptimizedGrammar).then(result => port.postMessage(result));
+const data = workerData as TptpAntlrWorkerData;
+const analysis = data.mode === 'live'
+  ? analyzeLiveTptp(data.text)
+  : parseTptpDocument(data.text, data.useOptimizedGrammar);
+void analysis.then(result => port.postMessage(result));

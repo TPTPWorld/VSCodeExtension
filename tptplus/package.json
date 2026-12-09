@@ -102,6 +102,13 @@
         "title": "TPTP: Import TPTP Solution"
       }
     ],
+    "keybindings": [
+      {
+        "command": "tptp.movePastStatement",
+        "key": "tab",
+        "when": "editorTextFocus && editorLangId == tptp && tptp.canMovePastStatement && !editorReadonly && !editorTabMovesFocus && !inSnippetMode && !suggestWidgetVisible && !inlineSuggestionVisible"
+      }
+    ],
     "menus": {
       "editor/title": [
         {
@@ -169,7 +176,15 @@
           "scope": "resource",
           "type": "number",
           "default": 100,
-          "description": "Controls the maximum number of problems produced by the server."
+          "description": "Controls how many TPTP syntax and live-check problems are shown per document."
+        },
+        "tptpLanguageServer.liveCheckIdleSeconds": {
+          "scope": "resource",
+          "type": "number",
+          "default": 3,
+          "minimum": 0,
+          "maximum": 3600,
+          "description": "Seconds of inactivity before checking the whole TPTP statement under the cursor. Use 0 to check as you type."
         },
         "tptpLanguageServer.trace.server": {
           "scope": "window",

@@ -91,7 +91,8 @@ function writeTptpAntlrParseLog(
 function createAntlrParserCommandHandler(
   client: LanguageClient,
   clientReady: Promise<void>,
-  diagnostics: vscode.DiagnosticCollection,
+  diagnostics: vscode.DiagnosticCollection | undefined,
+  publish: (document: vscode.TextDocument, diagnostics: readonly vscode.Diagnostic[]) => void,
   output: vscode.OutputChannel
 ): () => Promise<void> {
   let parseRunning = false;
@@ -108,9 +109,9 @@ function createAntlrParserCommandHandler(
       return;
     }
 
-    if (editor.document.uri.scheme !== 'file') {
+    if (editor.document.uri.scheme !== 'file' && editor.document.uri.scheme !== 'untitled') {
       vscode.window.showErrorMessage(
-        'The TPTP ANTLR parser currently supports file-backed TPTP documents only.'
+        'Open a TPTP file or an untitled TPTP editor to run the syntax check.'
       );
       return;
     }
@@ -121,7 +122,7 @@ function createAntlrParserCommandHandler(
 
       const document = editor.document;
       const parsedDocumentVersion = document.version;
-      diagnostics.delete(document.uri);
+      diagnostics?.delete(document.uri);
       const result = await requestAntlrParse(client, clientReady, document);
       if (result === undefined) {
         vscode.window.showInformationMessage('ANTLR parse cancelled.');
@@ -135,7 +136,7 @@ function createAntlrParserCommandHandler(
       }
 
       const parseDiagnostics = result.diagnostics.map(toVsCodeDiagnostic);
-      diagnostics.set(document.uri, parseDiagnostics);
+      publish(document, parseDiagnostics);
       writeTptpAntlrParseLog(output, document, result);
 
       if (result.ok) {
@@ -164,23 +165,21 @@ function createAntlrParserCommandHandler(
 /** Registers the ANTLR parser command and its diagnostic lifecycle. */
 export function registerAntlrParserCommand(
   client: LanguageClient,
-  clientReady: Promise<void>
+  clientReady: Promise<void>,
+  publish?: (document: vscode.TextDocument, diagnostics: readonly vscode.Diagnostic[]) => void
 ): vscode.Disposable {
-  const diagnostics = vscode.languages.createDiagnosticCollection('tptpAntlr');
+  const diagnostics = publish ? undefined : vscode.languages.createDiagnosticCollection('tptpAntlr');
   const output = vscode.window.createOutputChannel('TPTP ANTLR Parser');
   const commandHandler = createAntlrParserCommandHandler(
     client,
     clientReady,
     diagnostics,
+    publish ?? ((document, reports) => diagnostics?.set(document.uri, reports)),
     output
   );
 
-  return vscode.Disposable.from(
-    diagnostics,
-    output,
-    vscode.commands.registerCommand(ANTLR_PARSE_COMMAND, commandHandler),
-    vscode.workspace.onDidChangeTextDocument(event => {
-      diagnostics.delete(event.document.uri);
-    })
-  );
+  const command = vscode.commands.registerCommand(ANTLR_PARSE_COMMAND, commandHandler);
+  if (!diagnostics) return vscode.Disposable.from(output, command);
+  const clearOnEdit = vscode.workspace.onDidChangeTextDocument(event => diagnostics.delete(event.document.uri));
+  return vscode.Disposable.from(diagnostics, output, command, clearOnEdit);
 }

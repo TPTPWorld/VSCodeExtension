@@ -14,6 +14,8 @@ import {
 import { errorMessage } from './errorMessage';
 import { createSystemB4TptpForm } from './systemTptpForms';
 import { registerAntlrParserCommand } from './antlrParser/command';
+import { registerLiveChecker } from './liveCheck/checker';
+import { registerStatementEndings } from './liveCheck/statementEnding';
 import { registerPrettyPrintCommand } from './prettyPrint/command';
 import { registerTypeCheckCommand } from './typeCheck/command';
 
@@ -2412,8 +2414,10 @@ export function activate(context: ExtensionContext) {
 
   // Start the client (and server)
   const clientReady = client.start();
+  const liveChecker = registerLiveChecker(client, clientReady);
+  context.subscriptions.push(liveChecker, registerStatementEndings());
   context.subscriptions.push(registerPrettyPrintCommand(context, client, clientReady));
-  context.subscriptions.push(registerAntlrParserCommand(client, clientReady));
+  context.subscriptions.push(registerAntlrParserCommand(client, clientReady, liveChecker.showManualDiagnostics));
 }
 
 export function deactivate(): Thenable<void> | undefined {

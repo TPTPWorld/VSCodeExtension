@@ -13,6 +13,6 @@
     "forceConsistentCasingInFileNames": true
   },
   "composite": true,
-  "include": ["src/**/*", "legacy/validation.ts", "legacy/completion.ts"],
+  "include": ["src/**/*", "legacy/completion.ts"],
   "exclude": ["node_modules", "out"]
 }

@@ -1,28 +1,18 @@
 # Legacy TPTP language server code
 
-The legacy code is in the process of being replaced by the ANTLR-based LSP.
+ANTLR now provides live checking and the explicit syntax check. See the [live checker design](../../doc/LIVE_CHECKER_DESIGN.md) for the typing and warning behavior.
 
 ## Live validation
 
-[`validation.ts`](validation.ts) checks each document on open and edit. It
-publishes `tptp-lsp` errors for common syntax issues, including missing
-delimiters and malformed formulae or `include` directives. Unknown formula
-roles produce warnings. Publishing an empty list clears resolved diagnostics.
-
-The existing `tptp/parseWithAntlr` request provides grammar-based diagnostics on
-demand. A live ANTLR implementation should publish those diagnostics for the
-document version it parsed, using source token ranges. It can also check parsed
-roles to retain the warnings.
+[`validation.ts`](validation.ts) records the previous live checks for common
+syntax issues and unknown formula roles. The [ANTLR live checker](../src/parser/liveAnalysis.ts)
+uses source token positions and carries over the role warnings.
 
 ## Completion
 
-[`completion.ts`](completion.ts) returns fixed snippets for `fof`, `thf`, `tff`,
-`cnf`, `tpi`, `tcf`, and `include`. The snippets let users tab through the
-statement fields. Completion resolution adds a short description where one is
-available.
-
-An ANTLR implementation can use grammar context at the cursor to choose which
-templates to offer and reuse their editable placeholders.
+[`completion.ts`](completion.ts) supplies the statement templates for `fof`, `thf`,
+`tff`, `cnf`, `tpi`, `tcf`, and `include`. [Editor help](../src/editorHelp.ts) uses
+the statement under the caret to offer a template or suggest formula roles.
 
 ## Retired formatter
 

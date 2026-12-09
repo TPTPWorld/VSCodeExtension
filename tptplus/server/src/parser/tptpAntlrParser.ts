@@ -22,19 +22,33 @@ interface AntlrRuntime {
 }
 
 interface AntlrLexer extends AntlrRecognizer {
-  nextToken(): {
-    type: number;
-    channel: number;
-    start: number;
-    stop: number;
-    text: string;
-  };
+  nextToken(): AntlrToken;
+}
+
+interface AntlrToken {
+  type: number;
+  channel: number;
+  start: number;
+  stop: number;
+  text: string;
+  line: number;
+  column: number;
 }
 
 type TptpLexer = new (input: unknown) => AntlrLexer;
 type TptpParser = new (tokens: unknown) => AntlrRecognizer & {
   buildParseTrees: boolean;
+  ruleNames: string[];
   tptp_file: () => unknown;
+  name: () => { start: AntlrToken };
+  formula_role: () => { start: AntlrToken };
+  getCurrentToken(): AntlrToken;
+  addParseListener(listener: {
+    enterEveryRule(): void;
+    visitTerminal(): void;
+    visitErrorNode(): void;
+    exitEveryRule(context: { ruleIndex: number; start: AntlrToken }): void;
+  }): void;
 };
 
 interface AntlrRecognizer {
@@ -45,7 +59,7 @@ interface AntlrRecognizer {
 interface AntlrErrorListener {
   syntaxError: (
     recognizer: unknown,
-    offendingSymbol: AntlrOffendingSymbol | null,
+    offendingSymbol: AntlrToken | null,
     line: number,
     column: number,
     msg: string,
@@ -53,15 +67,11 @@ interface AntlrErrorListener {
   ) => void;
 }
 
-interface AntlrOffendingSymbol {
-  text?: string;
-}
-
-interface AntlrSyntaxError {
+export interface AntlrSyntaxError {
   line: number;
   column: number;
   message: string;
-  offendingSymbol: AntlrOffendingSymbol | null;
+  offendingSymbol: AntlrToken | null;
 }
 
 type NativeImport = <T = unknown>(specifier: string) => Promise<T>;
@@ -80,6 +90,53 @@ export async function createTptpLexer(text: string, useOptimizedGrammar = true):
   return new Lexer(new antlr4.InputStream(text, false));
 }
 
+export async function readTptpSyntax(
+  text: string,
+  rule: 'tptp_file' | 'name' | 'formula_role' = 'tptp_file',
+  useOptimizedGrammar = true,
+  collectSymbols = false
+) {
+  const [lexer, { default: antlr4 }, { default: Parser }] = await Promise.all([
+    createTptpLexer(text, useOptimizedGrammar),
+    loadAntlrRuntime(),
+    loadGrammarModule(parserPromises, 'Parser', useOptimizedGrammar),
+  ]);
+  const errors: AntlrSyntaxError[] = [];
+  const listener = createErrorListener(errors);
+  lexer.removeErrorListeners();
+  lexer.addErrorListener(listener);
+
+  const parser = new Parser(new antlr4.CommonTokenStream(lexer));
+  parser.buildParseTrees = false;
+  parser.removeErrorListeners();
+  parser.addErrorListener(listener);
+
+  const symbols: AntlrToken[] = [];
+  if (collectSymbols) {
+    const atomicWord = parser.ruleNames.indexOf('atomic_word');
+    parser.addParseListener({
+      enterEveryRule() {},
+      visitTerminal() {},
+      visitErrorNode() {},
+      exitEveryRule(context) {
+        if (context.ruleIndex === atomicWord) {
+          symbols.push(context.start);
+        }
+      },
+    });
+  }
+  const firstToken = rule === 'tptp_file' ? undefined : parser[rule]().start;
+  if (rule === 'tptp_file') {
+    parser.tptp_file();
+  } else {
+    const rest = parser.getCurrentToken();
+    if (rest.type !== -1) {
+      errors.push({ line: rest.line, column: rest.column, message: `Unexpected '${rest.text}'`, offendingSymbol: rest });
+    }
+  }
+  return { errors, symbols, firstToken };
+}
+
 export async function parseTptpDocument(
   text: string,
   useOptimizedGrammar = true
@@ -88,25 +145,8 @@ export async function parseTptpDocument(
   const lines = text.split(/\r?\n/);
 
   try {
-    const [lexer, { default: antlr4 }, { default: Parser }] = await Promise.all([
-      createTptpLexer(text, useOptimizedGrammar),
-      loadAntlrRuntime(),
-      loadGrammarModule(parserPromises, 'Parser', useOptimizedGrammar),
-    ]);
-    const syntaxErrors: AntlrSyntaxError[] = [];
-    const errorListener = createErrorListener(syntaxErrors);
-
-    lexer.removeErrorListeners();
-    lexer.addErrorListener(errorListener);
-
-    const tokens = new antlr4.CommonTokenStream(lexer);
-    const parser = new Parser(tokens);
-    parser.buildParseTrees = false;
-    parser.removeErrorListeners();
-    parser.addErrorListener(errorListener);
-    parser.tptp_file();
-
-    const diagnostics = syntaxErrors.map(error => toDiagnostic(error, lines));
+    const { errors } = await readTptpSyntax(text, 'tptp_file', useOptimizedGrammar);
+    const diagnostics = errors.map(error => toDiagnostic(error, lines));
     return {
       ok: diagnostics.length === 0,
       diagnostics,

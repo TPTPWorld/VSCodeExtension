@@ -15,17 +15,19 @@ import {
   TextDocument
 } from 'vscode-languageserver-textdocument';
 
-import { registerLegacyCompletion } from '../legacy/completion';
-import { registerLegacyValidation } from '../legacy/validation';
 import type { FormulaRangesParams, FormulaRangesResult } from '../../protocol/formulaRanges';
+import type { LiveCheckParams, LiveCheckResult } from '../../protocol/liveCheck';
+import { registerEditorHelp } from './editorHelp';
 import { findTptpStatementRanges, FormulaRangeIndex } from './parser/formulaRanges';
 import type { TptpAntlrParseResult } from './parser/tptpAntlrParser';
-import { parseTptpDocumentInWorker } from './parser/tptpAntlrWorkerRunner';
+import { analyzeLiveTptpInWorker, parseTptpDocumentInWorker } from './parser/tptpAntlrWorkerRunner';
 
 // Create connection and document manager
 const connection = createConnection(ProposedFeatures.all);
 const documents: TextDocuments<TextDocument> = new TextDocuments(TextDocument);
-const completionProvider = registerLegacyCompletion(connection);
+const MAX_LIVE_TEXT_LENGTH = 512 * 1024;
+const formulaRanges = new FormulaRangeIndex();
+const editorHelp = registerEditorHelp(connection, documents, formulaRanges, MAX_LIVE_TEXT_LENGTH);
 
 let hasConfigurationCapability = false;
 let hasWorkspaceFolderCapability = false;
@@ -43,7 +45,7 @@ connection.onInitialize((params: InitializeParams) => {
   const result: InitializeResult = {
     capabilities: {
       textDocumentSync: TextDocumentSyncKind.Incremental,
-      completionProvider
+      ...editorHelp,
     }
   };
   if (hasWorkspaceFolderCapability) {
@@ -61,17 +63,14 @@ connection.onInitialized(() => {
     connection.client.register(DidChangeConfigurationNotification.type, undefined);
   }
   if (hasWorkspaceFolderCapability) {
-    connection.workspace.onDidChangeWorkspaceFolders(_event => {
+    connection.workspace.onDidChangeWorkspaceFolders(() => {
       connection.console.log('Workspace folder change event received.');
     });
   }
 });
 
-const formulaRanges = new FormulaRangeIndex();
-
 documents.onDidChangeContent(({ document }) => formulaRanges.update(document));
 documents.onDidClose(({ document }) => formulaRanges.delete(document.uri));
-registerLegacyValidation(connection, documents);
 
 connection.onRequest(
   'tptp/formulaRanges',
@@ -83,6 +82,32 @@ connection.onRequest(
     return document?.version === params.version ? formulaRanges.get(document) : null;
   }
 );
+
+let liveChecks = Promise.resolve();
+
+connection.onRequest('tptp/liveCheck', (params: LiveCheckParams, token): Promise<LiveCheckResult | null> => {
+  const check = liveChecks.then(async () => {
+    const document = documents.get(params.uri);
+    if (!document || document.version !== params.version || token.isCancellationRequested) return null;
+    const version = document.version;
+    const source = document.getText();
+    if (source.length > MAX_LIVE_TEXT_LENGTH) {
+      return { version, statements: [], limited: 'This file exceeds the live check size limit.' };
+    }
+    try {
+      const result = await analyzeLiveTptpInWorker(source, token);
+      return documents.get(params.uri) === document && document.version === version && !token.isCancellationRequested
+        ? { version, ...result }
+        : null;
+    } catch (error: unknown) {
+      if (token.isCancellationRequested) return null;
+      connection.console.log(`TPTP live check stopped: ${String(error)}`);
+      return { version, statements: [], limited: 'The checker could not finish within its time or memory limits.' };
+    }
+  });
+  liveChecks = check.then(() => undefined, () => undefined);
+  return check;
+});
 
 interface ParseWithAntlrParams {
   uri: string;
