@@ -75,7 +75,7 @@ const parserPromises = new Map<boolean, Promise<{ default: TptpParser }>>();
 export async function createTptpLexer(text: string, useOptimizedGrammar = true): Promise<AntlrLexer> {
   const [{ default: antlr4 }, { default: Lexer }] = await Promise.all([
     loadAntlrRuntime(),
-    loadGrammarModule(lexerPromises, 'TPTPLexer.js', useOptimizedGrammar),
+    loadGrammarModule(lexerPromises, 'Lexer', useOptimizedGrammar),
   ]);
   return new Lexer(new antlr4.InputStream(text, false));
 }
@@ -91,7 +91,7 @@ export async function parseTptpDocument(
     const [lexer, { default: antlr4 }, { default: Parser }] = await Promise.all([
       createTptpLexer(text, useOptimizedGrammar),
       loadAntlrRuntime(),
-      loadGrammarModule(parserPromises, 'TPTPParser.js', useOptimizedGrammar),
+      loadGrammarModule(parserPromises, 'Parser', useOptimizedGrammar),
     ]);
     const syntaxErrors: AntlrSyntaxError[] = [];
     const errorListener = createErrorListener(syntaxErrors);
@@ -134,14 +134,17 @@ function loadAntlrRuntime(): Promise<{ default: AntlrRuntime }> {
 
 function loadGrammarModule<T>(
   cache: Map<boolean, Promise<T>>,
-  file: string,
+  kind: 'Lexer' | 'Parser',
   useOptimizedGrammar: boolean
 ): Promise<T> {
   let grammarModule = cache.get(useOptimizedGrammar);
   if (!grammarModule) {
+    const [directory, grammarName] = useOptimizedGrammar
+      ? ['optimized', 'TPTP_optimized']
+      : ['original', 'TPTP'];
     const modulePath = path.resolve(
       __dirname, '..', '..', 'parser', 'vendor', 'tptp-antlr',
-      useOptimizedGrammar ? 'optimized' : 'original', file
+      directory, `${grammarName}${kind}.js`
     );
     grammarModule = nativeImport<T>(pathToFileURL(modulePath).href);
     cache.set(useOptimizedGrammar, grammarModule);

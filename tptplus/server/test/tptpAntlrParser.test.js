@@ -5,7 +5,7 @@ const { parseTptpDocument } = require('../out/parser/tptpAntlrParser');
 
 test('loads and caches the requested parser independently for each grammar', async () => {
   const { default: OriginalParser } = await import('../parser/vendor/tptp-antlr/original/TPTPParser.js');
-  const { default: OptimizedParser } = await import('../parser/vendor/tptp-antlr/optimized/TPTPParser.js');
+  const { default: OptimizedParser } = await import('../parser/vendor/tptp-antlr/optimized/TPTP_optimizedParser.js');
   const calls = [];
   const original = OriginalParser.prototype.tptp_file;
   const optimized = OptimizedParser.prototype.tptp_file;
