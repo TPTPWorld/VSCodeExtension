@@ -8,7 +8,7 @@ export interface LiveCheckParams {
 export interface LiveDiagnostic extends SourceRange {
   message: string;
   severity: 'error' | 'warning';
-  code: 'syntax' | 'role' | 'singleton';
+  code: 'syntax' | 'invalid-formula-name' | 'role' | 'singleton';
   showWhileTyping?: boolean;
 }
 

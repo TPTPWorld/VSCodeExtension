@@ -2,6 +2,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const test = require('node:test');
 const vm = require('node:vm');
+const { analyzeLiveTptp } = require('../../server/out/src/parser/liveAnalysis');
+const { readTptpSyntax } = require('../../server/out/src/parser/tptpAntlrParser');
 
 class Disposable {
   constructor(dispose) { this.dispose = dispose; }
@@ -16,6 +18,11 @@ class Position {
 
 class Range {
   constructor(start, end) { Object.assign(this, { start, end }); }
+  intersection(other) {
+    const start = Math.max(this.start.character, other.start.character);
+    const end = Math.min(this.end.character, other.end.character);
+    return start <= end ? new Range(new Position(start), new Position(end)) : undefined;
+  }
 }
 
 class Selection extends Range {
@@ -28,6 +35,7 @@ function setup(t, initialText = 'fof') {
   const timers = new Map();
   let output = [];
   let idleSeconds = 3;
+  let codeActions;
   const subscriptions = new Map();
   const commands = new Map();
   const contexts = new Map();
@@ -80,6 +88,13 @@ function setup(t, initialText = 'fof') {
       constructor(range, message, severity) { Object.assign(this, { range, message, severity }); }
     },
     DiagnosticSeverity: { Error: 0, Warning: 1 },
+    CodeAction: class {
+      constructor(title, kind) { Object.assign(this, { title, kind }); }
+    },
+    CodeActionKind: { QuickFix: 'quickfix' },
+    WorkspaceEdit: class {
+      replace(uri, range, text) { this.replacement = { uri, range, text }; }
+    },
     window: {
       activeTextEditor: editor,
       onDidChangeTextEditorSelection: on('selection'),
@@ -96,6 +111,10 @@ function setup(t, initialText = 'fof') {
     },
     languages: {
       match: () => 10,
+      registerCodeActionsProvider(_selector, provider) {
+        codeActions = provider;
+        return new Disposable(() => { codeActions = undefined; });
+      },
       createDiagnosticCollection: () => ({
         set(_uri, diagnostics) { output = diagnostics; },
         delete() { output = []; },
@@ -114,7 +133,12 @@ function setup(t, initialText = 'fof') {
     const filename = require.resolve(`../out/liveCheck/${part}`);
     const module = { exports: {} };
     vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
-      module, exports: module.exports, require: id => id === 'vscode' ? vscode : require(id),
+      module, exports: module.exports,
+      require(id) {
+        if (id === 'vscode') return vscode;
+        if (id === './formulaNameQuickFixes') return load('formulaNameQuickFixes');
+        return require(id);
+      },
       Date: { now: () => now },
       setTimeout(callback, ms) { const key = Symbol(); timers.set(key, { at: now + ms, callback }); return key; },
       clearTimeout: key => timers.delete(key),
@@ -126,6 +150,10 @@ function setup(t, initialText = 'fof') {
     get caret() { return caret; },
     set idleSeconds(value) { idleSeconds = value; },
     get messages() { return Array.from(output, report => report.message); },
+    quickFixes(start, end) {
+      const range = new Range(document.positionAt(start), document.positionAt(end));
+      return codeActions.provideCodeActions(document, range, { diagnostics: output });
+    },
     checker(sendRequest) {
       const registration = load('checker').registerLiveChecker({ sendRequest }, Promise.resolve());
       t.after(() => registration.dispose());
@@ -205,6 +233,36 @@ test('a result for superseded text cannot replace the current name diagnostic', 
   first(result(2, { message: 'Old result', showWhileTyping: true }));
   await editor.advance(0);
   assert.deepEqual(editor.messages, ['Check the name before this comma']);
+});
+
+test('offers valid formula name edits in order, with unique replacements', async t => {
+  const names = [
+    ['_42HTTP-AppName__2_', ['http_app_name_2', 'hTTPAppName__2_', 'httpappname__2_', "'_42HTTP-AppName__2_'"]],
+    ['USA', ['usa', 'uSA', "'USA'"]],
+    ['é_42Foo', ['foo']],
+    ['__42?', ["'__42?'"]],
+    ['é42', []],
+    ["'One' Two\\", ['one_two', 'oneTwo', 'onetwo', "'\\'One\\' Two\\\\'"]],
+  ];
+  for (const [name, expected] of names) {
+    const editor = setup(t, `fof( ${name} ).`);
+    const nameStart = 5;
+    const nameEnd = nameStart + name.length;
+    const analysis = await analyzeLiveTptp(`fof( ${name} ,).`);
+    editor.checker(async (_method, { version }) => ({ version, ...analysis }));
+    editor.change(nameEnd + 1, 0, ',', nameEnd + 2);
+    await editor.advance(120);
+
+    const actions = editor.quickFixes(nameStart, nameEnd);
+    assert.deepEqual(Array.from(actions, action => action.edit.replacement.text), expected, name);
+    for (const action of actions) {
+      const { range, text } = action.edit.replacement;
+      assert.equal(action.kind, 'quickfix');
+      assert.equal(editor.document.getText(range), name);
+      assert.equal((await readTptpSyntax(text, 'name')).errors.length, 0, text);
+    }
+    assert.equal(editor.quickFixes(nameEnd + 3, nameEnd + 3).length, 0);
+  }
 });
 
 test('adds a single period after a new statement pair and supports Tab and typing past it', t => {

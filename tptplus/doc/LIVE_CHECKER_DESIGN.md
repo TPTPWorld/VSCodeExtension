@@ -10,6 +10,19 @@ The whole statement is checked as soon as the caret leaves it. Typing over `).`,
 
 The whole statement is also checked after **3 seconds of inactivity** inside it. Editing or moving the caret within the draft restarts the wait. Set `tptpLanguageServer.liveCheckIdleSeconds` in VS Code Settings to change the delay. A value of `0` checks the whole statement as you type. Opening a file, saving, and running **TPTP: Parse with ANTLR** check the text as written. Live messages appear as underlines and in Problems.
 
+## Quick Fixes for formula names
+
+Hover over an underlined formula name and choose **Quick Fix…** to see the available replacements. Each replacement appears once, at the position of the first rule that produces it.
+
+The first three choices use `SyntaxBNF-v10.0.0.2` to clean up the name. They remove everything before the first `<alpha>` character, which is an ASCII letter, then drop any remaining character outside `<alpha_numeric>`, which consists of ASCII letters, digits, and underscores. Those three choices are available when the cleanup leaves a name. [Grammar source and version](../server/parser/vendor/tptp-antlr/VENDORED.md)
+
+1. Convert the cleaned name to `snake_case`. Split capitalized words and acronyms, keep digits with the preceding word, and use one underscore between words.
+2. Lowercase the first letter of the cleaned name.
+3. Lowercase the entire cleaned name.
+4. Enclose the original name in single quotes when it consists of printable ASCII characters. Escape any embedded single quotes and backslashes.
+
+For `fof(USA,`, the menu offers `usa`, `uSA`, and `'USA'`. The all-lowercase rule also produces `usa`, so that result appears only once. A fix replaces the name within its argument, including punctuation that belongs to the invalid name. The editor uses a continuous range between surrounding whitespace and comments.
+
 ## Warnings about single-use symbols
 
 For example, try this pair of formulas in a TPTP editor.
@@ -35,7 +48,7 @@ Live parsing runs outside the editor with one live request running at a time. It
 
 - **Is three seconds enough thinking time?** Ask a student to pause in a name, a role, and a multiline formula. Notice when feedback feels helpful and when it interrupts them.
 - **Do students understand how to finish a formula?** Watch them type over the ending, press Tab, use the arrow keys, and click elsewhere. See whether they expect the period to be inserted and understand where the caret lands.
-- **Do the names and role suggestions explain what to do next?** Have a student write a fact and a conjecture from a blank file. See whether they can fix an uppercase name or a misspelled role using the message alone.
+- **Do the names and role suggestions explain what to do next?** Have a student write a fact and a conjecture from a blank file. See whether they can choose a Quick Fix for an uppercase name and fix a misspelled role from its message.
 - **How much warning noise is appropriate for a first exercise?** Try an example that intentionally uses a constant or predicate once. Decide whether declarations and included files should affect the count, and whether students would benefit from a suggested alternate spelling.
 
 Use the tutorial's country example for the fact-to-conjecture exercise. [TPTP first-order logic tutorial](https://tptp.org/UserDocs/TPTPWorldTutorial/LogicFOF.html)

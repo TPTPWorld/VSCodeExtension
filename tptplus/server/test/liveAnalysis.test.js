@@ -20,11 +20,25 @@ test('a generated ending leaves the name and role in progress until their commas
   assert.equal(starting[0].showWhileTyping, false);
   const [name] = await reports('fof(USA).');
   assert.equal(name.word, 'USA');
+  assert.equal(name.code, 'invalid-formula-name');
   assert.equal(name.showWhileTyping, false);
 
   const committed = await reports('fof(USA,axom,howl(wolf)).');
   const duringTyping = committed.filter(report => report.showWhileTyping);
   assert.deepEqual(duringTyping.map(({ word, severity }) => [word, severity]), [['USA', 'error'], ['axom', 'warning']]);
+});
+
+test('makes the full invalid name replaceable and preserves surrounding comments', async () => {
+  const [name] = await reports('fof( /* before */ _42HTTP-AppName /* after */ ,');
+  assert.equal(name.word, '_42HTTP-AppName');
+  assert.equal(name.code, 'invalid-formula-name');
+  assert.equal(name.showWhileTyping, true);
+
+  const [fragmented] = await reports('fof(USA /* between */ West,axiom,p).');
+  assert.equal(fragmented.code, 'syntax');
+
+  const [unfinishedQuote] = await reports("fof(O'Brien,).");
+  assert.equal(unfinishedQuote.code, 'syntax');
 });
 
 test('counts user symbols across formulas and skips names, annotations, includes and comments', async () => {

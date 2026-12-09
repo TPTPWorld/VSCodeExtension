@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import type { LanguageClient } from 'vscode-languageclient/node';
 import type { LiveCheckParams, LiveCheckResult, LiveDiagnostic, LiveStatement } from '../../../protocol/liveCheck';
+import { provideFormulaNameQuickFixes } from './formulaNameQuickFixes';
 
 const CHECK_DELAY_MS = 120;
 const DEFAULT_IDLE_SECONDS = 3;
@@ -81,7 +82,7 @@ export function registerLiveChecker(client: LanguageClient, clientReady: Promise
     if (document.isClosed || document.version !== check.version) return;
 
     const reports = result?.statements.flatMap(statement => statement.diagnostics.filter(report =>
-      (!drafts.has(statement) || report.showWhileTyping) && (!manualDiagnostics || report.code !== 'syntax')
+      (!drafts.has(statement) || report.showWhileTyping) && (!manualDiagnostics || report.severity === 'warning')
     )) ?? [];
     const configuredLimit = vscode.workspace.getConfiguration(CONFIGURATION, document.uri).get<number>('maxNumberOfProblems', 100);
     const limit = Number.isFinite(configuredLimit) ? Math.max(0, Math.floor(configuredLimit)) : 100;
@@ -195,6 +196,9 @@ export function registerLiveChecker(client: LanguageClient, clientReady: Promise
   }
 
   const events = vscode.Disposable.from(
+    vscode.languages.registerCodeActionsProvider(SELECTOR, {
+      provideCodeActions: provideFormulaNameQuickFixes,
+    }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
     vscode.workspace.onDidOpenTextDocument(document => schedule(document)),
     vscode.workspace.onDidChangeTextDocument(event => {
       if (event.contentChanges.length === 0) return;

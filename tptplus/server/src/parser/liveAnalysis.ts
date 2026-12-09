@@ -1,7 +1,7 @@
 import type { SourceRange } from '../../../protocol/formulaRanges';
 import type { LiveAnalysis, LiveDiagnostic, LiveStatement } from '../../../protocol/liveCheck';
 import { indexTptpStatements, type IndexedStatement } from './formulaRanges';
-import { readTptpSyntax, type AntlrSyntaxError } from './tptpAntlrParser';
+import { createTptpLexer, readTptpSyntax, type AntlrSyntaxError } from './tptpAntlrParser';
 
 export const FORMULA_ROLES = new Set([
   'axiom', 'hypothesis', 'definition', 'assumption', 'lemma', 'theorem', 'corollary',
@@ -38,25 +38,60 @@ function errorRange(input: string, error: AntlrSyntaxError, offset: number): Sou
   return { start: offset + start, end: offset + Math.min(start + characterLength, input.length) };
 }
 
+/** Find a replacement range that leaves any surrounding whitespace and comments in place. */
+async function editableNameRange(input: string, offset: number): Promise<SourceRange | undefined> {
+  const lexer = await createTptpLexer(input);
+  lexer.removeErrorListeners();
+  const whitespace = /[ \t\r\n]/;
+  let range: SourceRange | undefined;
+  let segmentStart = 0;
+
+  for (let token = lexer.nextToken(); ; token = lexer.nextToken()) {
+    if (token.text === '/' && input.startsWith('/*', token.start)) return;
+    const atEnd = token.type === -1;
+    if (!atEnd && token.channel === 0) continue;
+
+    let start = segmentStart;
+    let end = atEnd ? input.length : token.start;
+    while (start < end && whitespace.test(input[start])) start++;
+    while (start < end && whitespace.test(input[end - 1])) end--;
+    if (start < end) {
+      // An edit spanning two fragments would remove the comment between them.
+      if (range) return;
+      range = { start: offset + start, end: offset + end };
+    }
+    if (atEnd) return range;
+    segmentStart = token.stop + 1;
+  }
+}
+
 async function checkHeader(
   source: string,
   statement: IndexedStatement,
+  nextStart: number,
   diagnostics: LiveDiagnostic[]
 ): Promise<boolean> {
   const { open, close, commas, end } = statement;
   if (!open || statement.kind !== 'formula') return false;
 
   const [nameComma, roleComma] = commas;
-  const nameEnd = nameComma?.start ?? close?.start ?? end;
+  const nameEnd = nameComma?.start ?? close?.start ?? nextStart;
   const nameText = source.slice(open.end, nameEnd);
   const name = await readTptpSyntax(nameText, 'name');
   if (name.errors.length > 0) {
-    const message = nameText.trim() === ''
-      ? 'Enter a formula name, then a comma.'
-      : 'Use a lowercase word, a quoted name, or an integer for the formula name.';
-    diagnostics.push(syntax(errorRange(nameText, name.errors[0], open.end), message, !!nameComma));
+    const hasName = nameText.trim() !== '';
+    const message = hasName
+      ? 'Start a plain formula name with a lowercase letter and use only letters, digits, and underscores. You can also use a single-quoted name or an integer.'
+      : 'Enter a formula name, then a comma.';
+    const range = hasName ? await editableNameRange(nameText, open.end) : undefined;
+    // An unfinished quote can hide the comma or the generated closing parenthesis.
+    const hasNameBoundary = range && (nameComma || close || !/[(),]/.test(source.slice(range.start, range.end)));
+    diagnostics.push(hasNameBoundary
+      ? { ...syntax(range, message, !!nameComma), code: 'invalid-formula-name' }
+      : syntax(errorRange(nameText, name.errors[0], open.end), message, !!nameComma));
   } else if (!nameComma) {
-    diagnostics.push(syntax({ start: nameEnd, end: nameEnd }, 'Add a comma after the formula name.'));
+    const afterName = close?.start ?? end;
+    diagnostics.push(syntax({ start: afterName, end: afterName }, 'Add a comma after the formula name.'));
   }
 
   if (nameComma) {
@@ -116,16 +151,17 @@ function recordSymbol(symbols: Map<string, SymbolUse | undefined>, use: SymbolUs
 async function checkStatement(
   source: string,
   statement: IndexedStatement,
-  editingEnd: number,
+  nextStart: number | undefined,
   symbols: Map<string, SymbolUse | undefined>
 ): Promise<LiveStatement> {
-  const { start, end, commas, close, kind } = statement;
+  const { start, end, commas, close, kind, complete } = statement;
+  const editingEnd = complete ? end - 1 : (nextStart === undefined ? source.length : nextStart - 1);
   const live: LiveStatement = { start, editingEnd, diagnostics: [] };
   const input = source.slice(start, end);
   const bodyStart = kind === 'formula' ? commas[1]?.end : undefined;
   const bodyEnd = commas[2]?.start ?? close?.start ?? end;
   const parsed = await readTptpSyntax(input, 'tptp_file', true, bodyStart !== undefined);
-  const headerError = await checkHeader(source, statement, live.diagnostics);
+  const headerError = await checkHeader(source, statement, nextStart ?? source.length, live.diagnostics);
 
   if (parsed.errors.length > 0 && !headerError) {
     const error = parsed.errors[0];
@@ -165,9 +201,7 @@ export async function analyzeLiveTptp(source: string): Promise<LiveAnalysis> {
   for (const [index, statement] of indexed.entries()) {
     const between = await checkBetweenStatements(source, previousEnd, statement.start, statement.start - 1);
     if (between) statements.push(between);
-    const next = indexed[index + 1];
-    const editingEnd = statement.complete ? statement.end - 1 : (next ? next.start - 1 : source.length);
-    statements.push(await checkStatement(source, statement, editingEnd, symbols));
+    statements.push(await checkStatement(source, statement, indexed[index + 1]?.start, symbols));
     previousEnd = statement.end;
   }
   const tail = await checkBetweenStatements(source, previousEnd, source.length, source.length);
