@@ -92,7 +92,7 @@ connection.onRequest('tptp/liveCheck', (params: LiveCheckParams, token): Promise
     const version = document.version;
     const source = document.getText();
     if (source.length > MAX_LIVE_TEXT_LENGTH) {
-      return { version, statements: [], limited: 'This file exceeds the live check size limit.' };
+      return { version, diagnostics: [], limited: 'This file exceeds the live check size limit.' };
     }
     try {
       const result = await analyzeLiveTptpInWorker(source, token);
@@ -102,7 +102,7 @@ connection.onRequest('tptp/liveCheck', (params: LiveCheckParams, token): Promise
     } catch (error: unknown) {
       if (token.isCancellationRequested) return null;
       connection.console.log(`TPTP live check stopped: ${String(error)}`);
-      return { version, statements: [], limited: 'The checker could not finish within its time or memory limits.' };
+      return { version, diagnostics: [], limited: 'The checker could not finish within its time or memory limits.' };
     }
   });
   liveChecks = check.then(() => undefined, () => undefined);

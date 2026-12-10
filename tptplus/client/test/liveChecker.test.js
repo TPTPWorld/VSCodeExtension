@@ -34,7 +34,6 @@ function setup(t, initialText = 'fof') {
   let now = 0;
   const timers = new Map();
   let output = [];
-  let idleSeconds = 3;
   let codeActions;
   const subscriptions = new Map();
   const commands = new Map();
@@ -66,9 +65,9 @@ function setup(t, initialText = 'fof') {
       return true;
     },
   };
-  function select(offset, kind) {
+  function select(offset) {
     caret = offset;
-    fire('selection', { textEditor: editor, kind });
+    fire('selection', { textEditor: editor });
   }
   function change(start, length, text, newCaret) {
     document.text = document.text.slice(0, start) + text + document.text.slice(start + length);
@@ -102,10 +101,9 @@ function setup(t, initialText = 'fof') {
     },
     workspace: {
       textDocuments: [],
-      getConfiguration: () => ({ get: (key, fallback) => key === 'liveCheckIdleSeconds' ? idleSeconds : fallback }),
+      getConfiguration: () => ({ get: (_key, fallback) => fallback }),
       onDidOpenTextDocument: on('open'),
       onDidChangeTextDocument: on('edit'),
-      onDidSaveTextDocument: on('save'),
       onDidCloseTextDocument: on('close'),
       onDidChangeConfiguration: on('config'),
     },
@@ -139,16 +137,14 @@ function setup(t, initialText = 'fof') {
         if (id === './formulaNameQuickFixes') return load('formulaNameQuickFixes');
         return require(id);
       },
-      Date: { now: () => now },
       setTimeout(callback, ms) { const key = Symbol(); timers.set(key, { at: now + ms, callback }); return key; },
       clearTimeout: key => timers.delete(key),
     }, { filename });
     return module.exports;
   }
   return {
-    document, change, select, commands, contexts,
+    document, change, commands, contexts,
     get caret() { return caret; },
-    set idleSeconds(value) { idleSeconds = value; },
     get messages() { return Array.from(output, report => report.message); },
     quickFixes(start, end) {
       const range = new Range(document.positionAt(start), document.positionAt(end));
@@ -172,52 +168,48 @@ function setup(t, initialText = 'fof') {
   };
 }
 
-function result(version, { message = 'Enter a formula name', showWhileTyping = false } = {}) {
+function result(version, message) {
   return {
     version,
-    statements: [{
-      start: 0, editingEnd: 5,
-      diagnostics: [{ start: 4, end: 5, severity: 'error', code: 'syntax', message, showWhileTyping }],
-    }],
+    diagnostics: [{ start: 4, end: 5, severity: 'error', code: 'syntax', message }],
   };
 }
 
-test('shows the full check at the configured idle time and resets the wait on caret motion', async t => {
+test('shows formula body errors while the caret is still inside the formula', async t => {
   const editor = setup(t);
-  editor.idleSeconds = 0.5;
-  editor.checker(async (_method, { version }) => result(version));
-  editor.change(3, 0, '().', 4);
-  await editor.advance(400);
-  assert.deepEqual(editor.messages, []);
-  editor.select(5, 1);
-  await editor.advance(499);
-  assert.deepEqual(editor.messages, []);
-  await editor.advance(1);
-  assert.deepEqual(editor.messages, ['Enter a formula name']);
-});
-
-test('any caret movement outside the statement reveals its feedback before the idle time', async t => {
-  for (const kind of [1, 2, 3, undefined]) {
-    const editor = setup(t);
-    editor.checker(async (_method, { version }) => result(version));
-    editor.change(3, 0, '().', 4);
-    await editor.advance(120);
-    assert.deepEqual(editor.messages, []);
-    editor.select(6, kind);
-    assert.deepEqual(editor.messages, ['Enter a formula name']);
-    editor.select(4, kind);
-    assert.deepEqual(editor.messages, ['Enter a formula name']);
-  }
-});
-
-test('leaving and returning while the check is running still finishes the draft', async t => {
-  const editor = setup(t);
-  editor.checker(async (_method, { version }) => result(version));
-  editor.change(3, 0, '().', 4);
-  editor.select(6, 1);
-  editor.select(4, 1);
+  const analysis = await analyzeLiveTptp('fof(a,axiom,).');
+  editor.checker(async (_method, { version }) => ({ version, ...analysis }));
+  editor.change(3, 0, '(a,axiom,).', 12);
   await editor.advance(120);
-  assert.deepEqual(editor.messages, ['Enter a formula name']);
+  assert.deepEqual(editor.messages, ['Enter the formula after its role.']);
+});
+
+test('keeps errors and warnings visible until the new check completes', async t => {
+  const source = 'fof(USA,axom,$true).';
+  const editor = setup(t, source);
+  const analysis = await analyzeLiveTptp(source);
+  let finish;
+  editor.checker(async (_method, { version }) => version === 2
+    ? { version, ...analysis }
+    : new Promise(resolve => { finish = resolve; }));
+  editor.change(source.length, 0, ' ', source.length + 1);
+  await editor.advance(120);
+  const previous = editor.messages;
+  assert.equal(previous.length, 2);
+  assert.match(previous[0], /Start a plain formula name/);
+  assert.match(previous[1], /Unknown formula role/);
+  assert.ok(editor.quickFixes(4, 7).length > 0);
+
+  editor.change(4, 3, 'usa', 7);
+  assert.deepEqual(editor.messages, previous);
+  await editor.advance(120);
+  assert.deepEqual(editor.messages, previous);
+  assert.equal(editor.quickFixes(4, 7).length, 0);
+
+  const corrected = await analyzeLiveTptp(editor.document.text);
+  finish({ version: editor.document.version, ...corrected });
+  await editor.advance(0);
+  assert.deepEqual(editor.messages, [previous[1]]);
 });
 
 test('a result for superseded text cannot replace the current name diagnostic', async t => {
@@ -225,12 +217,12 @@ test('a result for superseded text cannot replace the current name diagnostic', 
   let first;
   editor.checker(async (_method, { version }) => version === 2
     ? new Promise(resolve => { first = resolve; })
-    : result(version, { message: 'Check the name before this comma', showWhileTyping: true }));
+    : result(version, 'Check the name before this comma'));
   editor.change(3, 0, '().', 4);
   await editor.advance(120);
   editor.change(4, 0, ',', 5);
   await editor.advance(120);
-  first(result(2, { message: 'Old result', showWhileTyping: true }));
+  first(result(2, 'Old result'));
   await editor.advance(0);
   assert.deepEqual(editor.messages, ['Check the name before this comma']);
 });

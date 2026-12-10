@@ -1,5 +1,5 @@
 import type { SourceRange } from '../../../protocol/formulaRanges';
-import type { LiveAnalysis, LiveDiagnostic, LiveStatement } from '../../../protocol/liveCheck';
+import type { LiveAnalysis, LiveDiagnostic } from '../../../protocol/liveCheck';
 import { indexTptpStatements, type IndexedStatement } from './formulaRanges';
 import { createTptpLexer, readTptpSyntax, type AntlrSyntaxError } from './tptpAntlrParser';
 
@@ -11,11 +11,10 @@ export const FORMULA_ROLES = new Set([
 
 interface SymbolUse extends SourceRange {
   text: string;
-  statement: LiveStatement;
 }
 
-function syntax(range: SourceRange, message: string, showWhileTyping = false): LiveDiagnostic {
-  return { start: range.start, end: range.end, message, severity: 'error', code: 'syntax', showWhileTyping };
+function syntax(range: SourceRange, message: string): LiveDiagnostic {
+  return { start: range.start, end: range.end, message, severity: 'error', code: 'syntax' };
 }
 
 function errorRange(input: string, error: AntlrSyntaxError, offset: number): SourceRange {
@@ -68,12 +67,12 @@ async function editableNameRange(input: string, offset: number): Promise<SourceR
 async function checkHeader(
   source: string,
   statement: IndexedStatement,
-  nextStart: number,
-  diagnostics: LiveDiagnostic[]
-): Promise<boolean> {
+  nextStart: number
+): Promise<LiveDiagnostic[]> {
   const { open, close, commas, end } = statement;
-  if (!open || statement.kind !== 'formula') return false;
+  if (!open || statement.kind !== 'formula') return [];
 
+  const diagnostics: LiveDiagnostic[] = [];
   const [nameComma, roleComma] = commas;
   const nameEnd = nameComma?.start ?? close?.start ?? nextStart;
   const nameText = source.slice(open.end, nameEnd);
@@ -87,8 +86,8 @@ async function checkHeader(
     // An unfinished quote can hide the comma or the generated closing parenthesis.
     const hasNameBoundary = range && (nameComma || close || !/[(),]/.test(source.slice(range.start, range.end)));
     diagnostics.push(hasNameBoundary
-      ? { ...syntax(range, message, !!nameComma), code: 'invalid-formula-name' }
-      : syntax(errorRange(nameText, name.errors[0], open.end), message, !!nameComma));
+      ? { ...syntax(range, message), code: 'invalid-formula-name' }
+      : syntax(errorRange(nameText, name.errors[0], open.end), message));
   } else if (!nameComma) {
     const afterName = close?.start ?? end;
     diagnostics.push(syntax({ start: afterName, end: afterName }, 'Add a comma after the formula name.'));
@@ -101,8 +100,7 @@ async function checkHeader(
     if (role.errors.length > 0) {
       diagnostics.push(syntax(
         errorRange(roleText, role.errors[0], nameComma.end),
-        'Enter a formula role such as axiom or conjecture.',
-        !!roleComma
+        'Enter a formula role such as axiom or conjecture.'
       ));
     } else {
       const token = role.firstToken!;
@@ -113,7 +111,6 @@ async function checkHeader(
           message: `Unknown formula role '${token.text}'. Use a role such as axiom or conjecture.`,
           severity: 'warning',
           code: 'role',
-          showWhileTyping: !!roleComma,
         });
       }
       if (!roleComma) {
@@ -121,7 +118,7 @@ async function checkHeader(
       }
     }
   }
-  return diagnostics.some(diagnostic => diagnostic.severity === 'error');
+  return diagnostics;
 }
 
 function statementMessage(source: string, statement: IndexedStatement, error: AntlrSyntaxError): string {
@@ -151,34 +148,32 @@ function recordSymbol(symbols: Map<string, SymbolUse | undefined>, use: SymbolUs
 async function checkStatement(
   source: string,
   statement: IndexedStatement,
-  nextStart: number | undefined,
+  nextStart: number,
   symbols: Map<string, SymbolUse | undefined>
-): Promise<LiveStatement> {
-  const { start, end, commas, close, kind, complete } = statement;
-  const editingEnd = complete ? end - 1 : (nextStart === undefined ? source.length : nextStart - 1);
-  const live: LiveStatement = { start, editingEnd, diagnostics: [] };
+): Promise<LiveDiagnostic[]> {
+  const { start, end, commas, close, kind } = statement;
   const input = source.slice(start, end);
   const bodyStart = kind === 'formula' ? commas[1]?.end : undefined;
   const bodyEnd = commas[2]?.start ?? close?.start ?? end;
   const parsed = await readTptpSyntax(input, 'tptp_file', true, bodyStart !== undefined);
-  const headerError = await checkHeader(source, statement, nextStart ?? source.length, live.diagnostics);
+  const diagnostics = await checkHeader(source, statement, nextStart);
 
-  if (parsed.errors.length > 0 && !headerError) {
+  if (parsed.errors.length > 0 && !diagnostics.some(diagnostic => diagnostic.severity === 'error')) {
     const error = parsed.errors[0];
-    live.diagnostics.push(syntax(errorRange(input, error, start), statementMessage(source, statement, error)));
+    diagnostics.push(syntax(errorRange(input, error, start), statementMessage(source, statement, error)));
   }
   if (bodyStart !== undefined) {
     for (const token of parsed.symbols) {
       const offset = start + token.start;
       if (token.type !== -1 && offset >= bodyStart && offset < bodyEnd) {
-        recordSymbol(symbols, { text: token.text, start: offset, end: start + token.stop + 1, statement: live });
+        recordSymbol(symbols, { text: token.text, start: offset, end: start + token.stop + 1 });
       }
     }
   }
-  return live;
+  return diagnostics;
 }
 
-async function checkBetweenStatements(source: string, start: number, end: number, editingEnd: number) {
+async function checkBetweenStatements(source: string, start: number, end: number): Promise<LiveDiagnostic | undefined> {
   const input = source.slice(start, end);
   if (input.trim() === '') return;
   const { errors } = await readTptpSyntax(input);
@@ -188,28 +183,27 @@ async function checkBetweenStatements(source: string, start: number, end: number
   let message = 'Start a TPTP statement here, for example with fof or include.';
   if (source.startsWith('/*', range.start)) message = 'Close the block comment with */.';
   else if (!error.offendingSymbol) message = 'Check for an invalid character or unfinished quoted text here.';
-  return {
-    start: start + input.search(/\S/), editingEnd, diagnostics: [syntax(range, message)],
-  };
+  return syntax(range, message);
 }
 
 export async function analyzeLiveTptp(source: string): Promise<LiveAnalysis> {
   const indexed = await indexTptpStatements(source);
-  const statements: LiveStatement[] = [];
+  const diagnostics: LiveDiagnostic[] = [];
   const symbols = new Map<string, SymbolUse | undefined>();
   let previousEnd = 0;
   for (const [index, statement] of indexed.entries()) {
-    const between = await checkBetweenStatements(source, previousEnd, statement.start, statement.start - 1);
-    if (between) statements.push(between);
-    statements.push(await checkStatement(source, statement, indexed[index + 1]?.start, symbols));
+    const between = await checkBetweenStatements(source, previousEnd, statement.start);
+    if (between) diagnostics.push(between);
+    const nextStart = indexed[index + 1]?.start ?? source.length;
+    diagnostics.push(...await checkStatement(source, statement, nextStart, symbols));
     previousEnd = statement.end;
   }
-  const tail = await checkBetweenStatements(source, previousEnd, source.length, source.length);
-  if (tail) statements.push(tail);
+  const tail = await checkBetweenStatements(source, previousEnd, source.length);
+  if (tail) diagnostics.push(tail);
 
   for (const use of symbols.values()) {
     if (!use) continue;
-    use.statement.diagnostics.push({
+    diagnostics.push({
       start: use.start,
       end: use.end,
       message: `Symbol ${use.text} appears only once in this file. Check its spelling if you meant to reuse another symbol.`,
@@ -217,5 +211,5 @@ export async function analyzeLiveTptp(source: string): Promise<LiveAnalysis> {
       code: 'singleton',
     });
   }
-  return { statements };
+  return { diagnostics };
 }

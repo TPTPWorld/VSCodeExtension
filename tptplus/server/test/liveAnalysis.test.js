@@ -7,32 +7,30 @@ const { findTptpStatementRanges } = require('../out/src/parser/formulaRanges');
 
 async function reports(source) {
   const analysis = await analyzeLiveTptp(source);
-  return analysis.statements.flatMap(statement => statement.diagnostics.map(diagnostic => ({
+  return analysis.diagnostics.map(diagnostic => ({
     ...diagnostic,
     word: source.slice(diagnostic.start, diagnostic.end),
-  })));
+  }));
 }
 
-test('a generated ending leaves the name and role in progress until their commas', async () => {
+test('reports errors and warnings for incomplete formula headers', async () => {
   const starting = await reports('fof().');
   assert.equal(starting.length, 1);
   assert.match(starting[0].message, /Enter a formula name/);
-  assert.equal(starting[0].showWhileTyping, false);
   const [name] = await reports('fof(USA).');
   assert.equal(name.word, 'USA');
   assert.equal(name.code, 'invalid-formula-name');
-  assert.equal(name.showWhileTyping, false);
 
-  const committed = await reports('fof(USA,axom,howl(wolf)).');
-  const duringTyping = committed.filter(report => report.showWhileTyping);
-  assert.deepEqual(duringTyping.map(({ word, severity }) => [word, severity]), [['USA', 'error'], ['axom', 'warning']]);
+  const incomplete = await reports('fof(USA,axom).');
+  assert.deepEqual(incomplete.map(({ word, severity }) => [word, severity]), [
+    ['USA', 'error'], ['axom', 'warning'], ['', 'error'],
+  ]);
 });
 
 test('makes the full invalid name replaceable and preserves surrounding comments', async () => {
   const [name] = await reports('fof( /* before */ _42HTTP-AppName /* after */ ,');
   assert.equal(name.word, '_42HTTP-AppName');
   assert.equal(name.code, 'invalid-formula-name');
-  assert.equal(name.showWhileTyping, true);
 
   const [fragmented] = await reports('fof(USA /* between */ West,axiom,p).');
   assert.equal(fragmented.code, 'syntax');
@@ -69,6 +67,6 @@ test('finds later statements after an unfinished formula with a keyword-shaped n
   const ranges = await findTptpStatementRanges(source);
   assert.deepEqual(ranges.map(({ start, end }) => source.slice(start, end)), [broken, next]);
   const analysis = await analyzeLiveTptpInWorker(source, CancellationToken.None);
-  assert.equal(analysis.statements[0].diagnostics[0].code, 'syntax');
-  assert.equal(analysis.statements[1].diagnostics[0].code, 'singleton');
+  assert.equal(analysis.diagnostics[0].code, 'syntax');
+  assert.ok(analysis.diagnostics.some(({ code, start }) => code === 'singleton' && start > broken.length));
 });
