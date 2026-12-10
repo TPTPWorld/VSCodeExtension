@@ -1,7 +1,7 @@
 import { CompletionItemKind, type Connection, type InitializeResult, type TextDocuments, type TextDocumentPositionParams } from 'vscode-languageserver/node';
 import type { TextDocument } from 'vscode-languageserver-textdocument';
 import { describeStatementSnippet, statementSnippets } from '../legacy/completion';
-import type { FormulaRangeIndex } from './parser/formulaRanges';
+import { isAnnotatedFormulaHead, type FormulaRangeIndex } from './parser/formulaRanges';
 import { FORMULA_ROLES } from './parser/liveAnalysis';
 
 const roleDescriptions: Record<string, string> = {
@@ -50,9 +50,14 @@ export function registerEditorHelp(
     const labels = statement.kind === 'formula'
       ? ['name', 'role', 'formula', 'source', 'useful_info']
       : ['file_name', 'formula_selection', 'space_name'];
+    let parameterList = labels.join(', ');
+    if (isAnnotatedFormulaHead(statement.head)) {
+      const [name, role, formula, source, usefulInfo] = labels;
+      parameterList = `${name}, ${role}, ${formula}[, ${source}[, ${usefulInfo}]]`;
+    }
     return {
       signatures: [{
-        label: `${statement.head}(${labels.join(', ')}).`,
+        label: `${statement.head}(${parameterList}).`,
         parameters: labels.map(label => ({ label })),
       }],
       activeSignature: 0,

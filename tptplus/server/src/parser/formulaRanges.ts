@@ -3,7 +3,8 @@ import type { TextDocument } from 'vscode-languageserver-textdocument';
 import type { SourceRange, TptpStatementRange } from '../../../protocol/formulaRanges';
 import { createTptpLexer } from './tptpAntlrParser';
 
-const FORMULA_HEADS = new Set(['tpi', 'thf', 'tff', 'tcf', 'fof', 'cnf', 'input_formula', 'input_clause']);
+const ANNOTATED_FORMULA_HEADS = new Set(['tpi', 'thf', 'tff', 'tcf', 'fof', 'cnf']);
+const FORMULA_HEADS = new Set([...ANNOTATED_FORMULA_HEADS, 'input_formula', 'input_clause']);
 
 interface Token extends SourceRange {
   text: string;
@@ -16,9 +17,17 @@ export interface IndexedStatement extends TptpStatementRange {
   commas: SourceRange[];
 }
 
-function statementKind(token: Token): TptpStatementRange['kind'] | undefined {
+function unquoteHead(text: string): string {
   // JJParser accepts these keywords in single quotes as well.
-  const text = token.text.startsWith("'") ? token.text.slice(1, -1) : token.text;
+  return text.startsWith("'") ? text.slice(1, -1) : text;
+}
+
+export function isAnnotatedFormulaHead(head: string): boolean {
+  return ANNOTATED_FORMULA_HEADS.has(unquoteHead(head));
+}
+
+function statementKind(token: Token): TptpStatementRange['kind'] | undefined {
+  const text = unquoteHead(token.text);
   if (FORMULA_HEADS.has(text)) {
     return 'formula';
   }
