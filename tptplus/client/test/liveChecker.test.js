@@ -30,11 +30,12 @@ class Selection extends Range {
   get isEmpty() { return this.start.isEqual(this.end); }
 }
 
-function setup(t, initialText = 'fof') {
+function setup(t, initialText = 'fof', problemLimit) {
   let now = 0;
   const timers = new Map();
   let output = [];
   let codeActions;
+  let hoverProvider;
   const subscriptions = new Map();
   const commands = new Map();
   const contexts = new Map();
@@ -87,6 +88,12 @@ function setup(t, initialText = 'fof') {
       constructor(range, message, severity) { Object.assign(this, { range, message, severity }); }
     },
     DiagnosticSeverity: { Error: 0, Warning: 1 },
+    Hover: class {
+      constructor(contents, range) { Object.assign(this, { contents: [contents], range }); }
+    },
+    MarkdownString: class {
+      constructor(value) { this.value = value; }
+    },
     CodeAction: class {
       constructor(title, kind) { Object.assign(this, { title, kind }); }
     },
@@ -101,7 +108,7 @@ function setup(t, initialText = 'fof') {
     },
     workspace: {
       textDocuments: [],
-      getConfiguration: () => ({ get: (_key, fallback) => fallback }),
+      getConfiguration: () => ({ get: (_key, fallback) => problemLimit ?? fallback }),
       onDidOpenTextDocument: on('open'),
       onDidChangeTextDocument: on('edit'),
       onDidCloseTextDocument: on('close'),
@@ -109,6 +116,10 @@ function setup(t, initialText = 'fof') {
     },
     languages: {
       match: () => 10,
+      registerHoverProvider(_selector, provider) {
+        hoverProvider = provider;
+        return new Disposable(() => { hoverProvider = undefined; });
+      },
       registerCodeActionsProvider(_selector, provider) {
         codeActions = provider;
         return new Disposable(() => { codeActions = undefined; });
@@ -146,6 +157,7 @@ function setup(t, initialText = 'fof') {
     document, change, commands, contexts,
     get caret() { return caret; },
     get messages() { return Array.from(output, report => report.message); },
+    hoverAt(offset) { return hoverProvider.provideHover(document, document.positionAt(offset)); },
     quickFixes(start, end) {
       const range = new Range(document.positionAt(start), document.positionAt(end));
       return codeActions.provideCodeActions(document, range, { diagnostics: output });
@@ -182,6 +194,27 @@ test('shows formula body errors while the caret is still inside the formula', as
   editor.change(3, 0, '(a,axiom,).', 12);
   await editor.advance(120);
   assert.deepEqual(editor.messages, ['Enter the formula after its role.']);
+});
+
+test('shows the visible singleton warning with its symbol as inline code', async t => {
+  for (const [symbol, codeSpan] of [['country', '`country`'], ["'a``b'", "```'a``b'```"]]) {
+    const source = `fof(usa, axiom, ${symbol}(usa)).`;
+    const start = source.indexOf(symbol);
+    const editor = setup(t, source, 1);
+    const analysis = await analyzeLiveTptp(source);
+    editor.checker(async (_method, { version }) => ({ version, ...analysis }));
+    editor.change(source.length, 0, ' ', source.length + 1);
+    await editor.advance(120);
+
+    assert.deepEqual(editor.messages, ['Possible misspelling.']);
+    const hover = editor.hoverAt(start + 1);
+    assert.equal(editor.document.getText(hover.range), symbol);
+    assert.equal(hover.contents[0].value, `Symbol ${codeSpan} appears only once in this file. Check its spelling if you meant to reuse another symbol.`);
+    assert.equal(editor.hoverAt(source.lastIndexOf('usa') + 1), undefined);
+
+    editor.change(start, symbol.length, 'usa', start + 3);
+    assert.equal(editor.hoverAt(start + 1), undefined);
+  }
 });
 
 test('keeps errors and warnings visible until the new check completes', async t => {

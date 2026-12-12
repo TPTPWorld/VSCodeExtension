@@ -14,6 +14,7 @@ interface DocumentCheck {
   document: vscode.TextDocument;
   version: number;
   result?: LiveCheckResult;
+  visibleReports?: LiveDiagnostic[];
   checkTimer?: ReturnType<typeof setTimeout>;
   request?: vscode.CancellationTokenSource;
   manualDiagnostics?: readonly vscode.Diagnostic[];
@@ -67,9 +68,11 @@ export function registerLiveChecker(client: LanguageClient, clientReady: Promise
     const limit = Number.isFinite(configuredLimit) ? Math.max(0, Math.floor(configuredLimit)) : 100;
     reports.sort((a, b) => Number(a.severity === 'warning') - Number(b.severity === 'warning') || a.start - b.start);
     const manual = manualDiagnostics ?? [];
+    const visibleReports = reports.slice(0, Math.max(0, limit - manual.length));
+    check.visibleReports = visibleReports;
     diagnostics.set(document.uri, [
       ...manual.slice(0, limit),
-      ...reports.slice(0, Math.max(0, limit - manual.length)).map(report => asDiagnostic(document, report)),
+      ...visibleReports.map(report => asDiagnostic(document, report)),
     ]);
     updateStatus();
   }
@@ -119,6 +122,17 @@ export function registerLiveChecker(client: LanguageClient, clientReady: Promise
   }
 
   const events = vscode.Disposable.from(
+    vscode.languages.registerHoverProvider(SELECTOR, {
+      provideHover(document, position) {
+        const check = checks.get(document);
+        if (check?.version !== document.version) return;
+        const offset = document.offsetAt(position);
+        const report = check.visibleReports?.find(report => report.hoverMessage && report.start <= offset && offset < report.end);
+        if (!report?.hoverMessage) return;
+        const range = new vscode.Range(document.positionAt(report.start), document.positionAt(report.end));
+        return new vscode.Hover(new vscode.MarkdownString(report.hoverMessage), range);
+      },
+    }),
     vscode.languages.registerCodeActionsProvider(SELECTOR, {
       provideCodeActions(document, range, context) {
         if (checks.get(document)?.result?.version !== document.version) return [];

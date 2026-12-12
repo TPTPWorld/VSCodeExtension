@@ -7,6 +7,8 @@ export interface LiveCheckParams {
 
 export interface LiveDiagnostic extends SourceRange {
   message: string;
+  /** Markdown explanation shown in the editor hover. */
+  hoverMessage?: string;
   severity: 'error' | 'warning';
   code: 'syntax' | 'invalid-formula-name' | 'role' | 'singleton';
 }

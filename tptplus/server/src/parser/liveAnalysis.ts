@@ -145,6 +145,13 @@ function recordSymbol(symbols: Map<string, SymbolUse | undefined>, use: SymbolUs
   symbols.set(key, symbols.has(key) ? undefined : use);
 }
 
+function symbolCodeSpan(symbol: string): string {
+  // Quoted symbols can contain runs of backticks, so use a longer delimiter.
+  const longestRun = (symbol.match(/`+/g) ?? []).reduce((longest, run) => Math.max(longest, run.length), 0);
+  const delimiter = '`'.repeat(longestRun + 1);
+  return `${delimiter}${symbol}${delimiter}`;
+}
+
 async function checkStatement(
   source: string,
   statement: IndexedStatement,
@@ -206,7 +213,8 @@ export async function analyzeLiveTptp(source: string): Promise<LiveAnalysis> {
     diagnostics.push({
       start: use.start,
       end: use.end,
-      message: `Symbol ${use.text} appears only once in this file. Check its spelling if you meant to reuse another symbol.`,
+      message: 'Possible misspelling.',
+      hoverMessage: `Symbol ${symbolCodeSpan(use.text)} appears only once in this file. Check its spelling if you meant to reuse another symbol.`,
       severity: 'warning',
       code: 'singleton',
     });
